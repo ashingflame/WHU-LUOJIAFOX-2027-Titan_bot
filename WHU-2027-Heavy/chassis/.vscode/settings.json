@@ -1,0 +1,9 @@
+{
+    "emberprobe.backend": "openocd",
+    "emberprobe.transport": "swd",
+    "emberprobe.adapterSpeedKhz": 1000,
+    "emberprobe.samplingAdapterSpeedKhz": 1000,
+    "emberprobe.sampleFrequencyHz": 100,
+    "emberprobe.armToolchainPath": "C:/msys64/ucrt64/bin",
+    "emberprobe.gdbPath": "C:/msys64/ucrt64/bin/gdb-multiarch.exe"
+}

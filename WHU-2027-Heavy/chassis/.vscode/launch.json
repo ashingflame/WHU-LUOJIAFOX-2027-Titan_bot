@@ -1,0 +1,23 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "MC02 CAN1 · 附加调试（不烧录，可能暂停）",
+            "type": "emberprobe",
+            "request": "attach",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/build/can1/WHU_2027_Heavy_Chassis_CAN1.elf",
+            "rtos": "FreeRTOS"
+        },
+        {
+            "name": "MC02 CAN1 · 测试、编译、烧录并停在 main",
+            "type": "emberprobe",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/build/can1/WHU_2027_Heavy_Chassis_CAN1.elf",
+            "preLaunchTask": "MC02 CAN1 六轮测试与编译",
+            "runToEntryPoint": "main",
+            "rtos": "FreeRTOS"
+        }
+    ]
+}
