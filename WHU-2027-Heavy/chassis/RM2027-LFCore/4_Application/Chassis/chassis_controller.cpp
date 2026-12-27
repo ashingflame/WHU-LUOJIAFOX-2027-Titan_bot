@@ -5,14 +5,14 @@ namespace chassis_app {
 
 void mixWheelRpm(float forward, float left, float yaw, int16_t (&rpm)[kWheelCount])
 {
-    // 四角按英雄 ID 顺序，安装反向已交给 DjiMotor。5、6 的主动方向沿纵向：
+    // 四角按英雄 ID 顺序。右全向轮 ID 5 的 y 为负，左全向轮 ID 6 的 y 为正。
     // v_x = vx - wz * y。轴线后移只改变滚子自由方向的 v_y = vy + wz * x。
     const float omniForward = kOmniForwardRatio * forward;
     const float omniYaw = kOmniYawRatio * yaw;
     const float mixed[kWheelCount] = {
         forward + left + yaw, forward - left - yaw,
         forward + left - yaw, forward - left + yaw,
-        omniForward - omniYaw, omniForward + omniYaw
+        omniForward + omniYaw, omniForward - omniYaw
     };
     float peak = kMaxDebugRpm;
     for (float value : mixed) {

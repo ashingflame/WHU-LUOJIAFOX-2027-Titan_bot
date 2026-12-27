@@ -15,7 +15,9 @@ namespace {
 WheelBus wheels;
 WheelController controller;
 DebugInput input;
+ChassisInput drive;
 FDCAN_HandleTypeDef* bus = nullptr;
+
 } // namespace
 
 void Chassis_Init(void)
@@ -26,7 +28,7 @@ void Chassis_Init(void)
     case 3: MX_FDCAN3_Init(); break;
     }
     bus = bspFdcanGetHandle(kWheelCan);
-    if (!bus || !wheels.init(bus)) {
+    if (!bus || !wheels.init(bus) || !initChassisIo()) {
         Error_Handler();
         return;
     }
@@ -45,12 +47,16 @@ void WheelDebug_Disconnect(void)
 
 void Chassis_Control(void)
 {
+    pollChassisIo(drive);
     const Feedback fb = wheels.feedback();
-    Request request;
+    Request debug;
+    uint32_t mode;
     {
         MotorCriticalSection lock;
-        request = input.latest(HAL_GetTick());
+        debug = input.latest(HAL_GetTick());
+        mode = input.mode();
     }
+    const Request& request = drive.select(mode, debug, fb);
     const uint32_t now = HAL_GetTick();
     controller.update(request, fb, now);
     BspFdcanStats stats{};
@@ -59,9 +65,11 @@ void Chassis_Control(void)
     } else if (stats.rx_frames != 0U && !wheels.transmit(controller.output())) {
         controller.stop(State::CanFault);
     }
+    const uint32_t sequence = request.sequence;
+    drive.onOutput(controller.output().state);
     // USB 任务优先级较低，读状态时进入临界区，SWD 可直接观察同名变量。
-    g_wheel_status = {now, request.sequence, kWheelCan, fb, controller.output(),
-                      stats.rx_lost, stats.tx_failed, stats.bus_off};
+    g_wheel_status = {now, sequence, kWheelCan, fb, controller.output(),
+                      stats.rx_lost, stats.tx_failed, stats.bus_off, drive.status()};
 }
 
 void Control_Task(void const* argument)

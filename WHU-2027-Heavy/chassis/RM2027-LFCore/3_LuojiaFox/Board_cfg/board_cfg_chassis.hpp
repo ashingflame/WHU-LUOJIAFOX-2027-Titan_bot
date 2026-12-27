@@ -13,11 +13,11 @@ constexpr RoleConfig kConfig = {
     false, // has_pitch
     false, // has_shooter
 
-    false, // has_rc_receiver
+    true, // has_rc_receiver
     false, // has_referee
     false, // has_mini_pc
 
-    RcSource::kNone, // rc_source
+    RcSource::kDirect, // rc_source
     200U, // link_timeout_ms
 };
 

@@ -104,7 +104,7 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   /* USER CODE BEGIN 2 */
-  /* 初始化选定的一路 FDCAN 及六台轮电机。USB 调试在调度器启动后初始化。 */
+  /* 初始化轮组 CAN、直连遥控器和云台相对角接收。USB 调试在调度器启动后初始化。 */
   Chassis_Init();
   /* USER CODE END 2 */
 

@@ -141,7 +141,7 @@ Request DebugInput::latest(uint32_t now)
         used_ = 0;
         discard_ = false;
         probe_mode_ = mode;
-        cmd.action = mode <= 2 ? State::Stop : State::Invalid;
+        cmd.action = mode <= kProbeFollow ? State::Stop : State::Invalid;
     } else if (!mode || seq == probe_seq_) {
         return request_;
     } else if (!seq) {
@@ -157,15 +157,15 @@ Request DebugInput::latest(uint32_t now)
                 cmd.active = 1U << (id - 1);
                 cmd.rpm[id - 1] = static_cast<int16_t>(rpm);
             }
-        } else if (mode == 2) {
+        } else if (mode == 2 || mode == kProbeFollow) {
             const int32_t f = g_wheel_cmd.forward, l = g_wheel_cmd.left, y = g_wheel_cmd.yaw;
-            if (valid(f) && valid(l) && valid(y)) {
+            if (valid(f) && valid(l) && (mode == kProbeFollow || valid(y))) {
                 cmd.action = State::Running;
                 cmd.active = kAllWheels;
                 cmd.mix = true;
                 cmd.forward = static_cast<int16_t>(f);
                 cmd.left = static_cast<int16_t>(l);
-                cmd.yaw = static_cast<int16_t>(y);
+                cmd.yaw = mode == kProbeFollow ? 0 : static_cast<int16_t>(y);
             }
         }
         if (mode != g_wheel_cmd.mode || seq != g_wheel_cmd.seq) { cmd.action = State::Invalid; }
@@ -178,5 +178,5 @@ Request DebugInput::latest(uint32_t now)
 } // namespace chassis_app
 
 extern "C" {
-volatile chassis_app::ProbeCommand g_wheel_cmd{};
+volatile chassis_app::ProbeCommand g_wheel_cmd{chassis_app::kRadioFollow, 0, 0, 0, 0, 0, 0};
 }

@@ -21,7 +21,20 @@ endif
 ifeq ($(filter 1 2 3,$(WHEEL_CAN)),)
   $(error WHEEL_CAN must be 1, 2 or 3)
 endif
-TARGET = WHU_2027_Heavy_Chassis_CAN$(WHEEL_CAN)
+# 云台板间 CAN 必须与六轮分开。保留原默认 ELF 路径，另一端口使用独立构建目录。
+DEFAULT_YAW_CAN := $(if $(filter 2,$(WHEEL_CAN)),3,2)
+YAW_CAN ?= $(DEFAULT_YAW_CAN)
+ifneq ($(words $(YAW_CAN)),1)
+  $(error Select exactly one yaw CAN bus)
+endif
+ifeq ($(filter 2 3,$(YAW_CAN)),)
+  $(error YAW_CAN must be 2 or 3)
+endif
+ifeq ($(YAW_CAN),$(WHEEL_CAN))
+  $(error YAW_CAN must differ from WHEEL_CAN)
+endif
+ALT_YAW := $(filter-out $(DEFAULT_YAW_CAN),$(YAW_CAN))
+TARGET = WHU_2027_Heavy_Chassis_CAN$(WHEEL_CAN)$(if $(ALT_YAW),_YAW$(YAW_CAN))
 .DEFAULT_GOAL := all
 
 
@@ -58,7 +71,7 @@ BOARD_ROLE := 1
 ifneq ($(BOARD_ROLE),1)
   $(error This project only supports BOARD_ROLE=1)
 endif
-BUILD_DIR := build/can$(WHEEL_CAN)
+BUILD_DIR := build/can$(WHEEL_CAN)$(if $(ALT_YAW),-yaw$(YAW_CAN))
 
 #######################################
 # paths
@@ -150,7 +163,7 @@ C_DEFS =  \
 -DUSE_HAL_DRIVER \
 -DSTM32H723xx 
 
-C_DEFS += -DBOARD_ROLE=$(BOARD_ROLE) -DWHEEL_CAN=$(WHEEL_CAN)
+C_DEFS += -DBOARD_ROLE=$(BOARD_ROLE) -DWHEEL_CAN=$(WHEEL_CAN) -DYAW_CAN=$(YAW_CAN)
 
 # AS includes
 AS_INCLUDES =  \
@@ -191,8 +204,8 @@ board-chassis: all
 
 # PC 验证使用工程本身的 PID、DJI 电机驱动、混控与任务单步入口。
 HOST_CXX ?= g++
-TEST_SRC := tests/test_wheels.cpp $(filter-out %/wheel_usb.cpp %/bsp_can.cpp,$(CPP_SOURCES))
+TEST_SRC := tests/test_wheels.cpp $(filter-out %/wheel_usb.cpp %/bsp_can.cpp,$(CPP_SOURCES)) $(CRC_SRC)
 .PHONY: test
 test: | $(BUILD_DIR)
-	@$(HOST_CXX) -std=c++14 -O2 -Wall -Wextra -Werror -DWHEEL_CAN=$(WHEEL_CAN) -Itests/stubs $(C_INCLUDES) $(TEST_SRC) -o $(BUILD_DIR)/test_wheels.exe
+	@$(HOST_CXX) -std=c++14 -O2 -Wall -Wextra -Werror -DWHEEL_CAN=$(WHEEL_CAN) -DYAW_CAN=$(YAW_CAN) -Itests/stubs $(C_INCLUDES) $(TEST_SRC) -o $(BUILD_DIR)/test_wheels.exe
 	$(BUILD_DIR)/test_wheels.exe

@@ -1,5 +1,5 @@
 #pragma once
-#include "chassis_controller.hpp"
+#include "chassis_input.hpp"
 
 namespace chassis_app {
 
@@ -9,11 +9,12 @@ public:
     void receive(const uint8_t* data, uint32_t size, uint32_t now);
     void disconnect(uint32_t now);
     Request latest(uint32_t now);
+    uint32_t mode() const { return probe_mode_; }
 
 private:
     void publish(Request request, uint32_t now);
     void publishUsb(Request request, uint32_t now);
-    uint32_t probe_mode_ = 0, probe_seq_ = 0;
+    uint32_t probe_mode_ = kRadioFollow, probe_seq_ = 0;
     char line_[64] = {};
     uint8_t used_ = 0;
     bool discard_ = false;
@@ -23,7 +24,7 @@ private:
 
 // EmberProbe 运行时只写自然对齐的 32 位标量。先填参数，最后改变 seq。
 struct ProbeCommand {
-    uint32_t mode; // 0 USB 备用，1 单轮，2 整车。切换时先停车。
+    uint32_t mode; // 0 USB，1 单轮，2 直接混控，3 遥控跟随，4 探针平移 + 云台相对角跟随。
     uint32_t id;
     int32_t rpm;
     int32_t forward, left, yaw;
@@ -39,6 +40,7 @@ struct WheelStatus {
     uint32_t rx_lost;
     uint32_t tx_failed;
     bool bus_off;
+    FollowStatus follow;
 };
 
 const char* stateName(State state);

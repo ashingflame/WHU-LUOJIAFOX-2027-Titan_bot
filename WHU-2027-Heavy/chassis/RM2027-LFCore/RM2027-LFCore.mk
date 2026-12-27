@@ -9,7 +9,9 @@ LFCORE_OPT ?= -O3
 LFCORE_PROFILE ?= 0
 $(BUILD_DIR)/$(CORE_DIR)/%.o: CPPFLAGS += $(LFCORE_OPT) -fno-math-errno -DLFCORE_PROFILE=$(LFCORE_PROFILE)
 
-# 此阶段只链接 CAN、DJI 电机、PID 和轮组应用。保留其它 LFCore 库供后续开发。
+# VT13 使用 LFCore 自带的 CRC16。板间角度走独立 CAN，不启动哨兵串口板间任务。
+CRC_SRC := $(CORE_DIR)/1_Middleware/Algorithm/CRC/CRC8_CRC16.c
+C_SOURCES += $(CRC_SRC)
 CPP_SOURCES += \
 $(CORE_DIR)/1_Middleware/Driver/CAN/bsp_can.cpp \
 $(CORE_DIR)/1_Middleware/Algorithm/PID/alg_pid.cpp \

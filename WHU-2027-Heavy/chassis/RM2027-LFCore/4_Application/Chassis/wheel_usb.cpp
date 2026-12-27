@@ -17,11 +17,16 @@ void report(const WheelStatus& s)
     static uint8_t next = 0;
     char* text = buffers[next];
     int used = snprintf(text, kBufferSize,
-        "t=%lu seq=%lu CAN%u %s online=%02X active=%02X lost=%lu fail=%lu bo=%d",
+        "t=%lu seq=%lu CAN%u %s online=%02X active=%02X lost=%lu fail=%lu bo=%d"
+        " rc=%u rc_ms=%lu arm=%u follow=%u yaw_can=%u yaw_ms=%lu yaw_cdeg=%ld wz_mrad_s=%ld",
         static_cast<unsigned long>(s.tick_ms), static_cast<unsigned long>(s.sequence),
         unsigned(s.can), stateName(s.output.state), unsigned(s.feedback.online),
         unsigned(s.output.active), static_cast<unsigned long>(s.rx_lost),
-        static_cast<unsigned long>(s.tx_failed), int(s.bus_off));
+        static_cast<unsigned long>(s.tx_failed), int(s.bus_off),
+        unsigned(s.follow.rc_mode), static_cast<unsigned long>(s.follow.rc_age_ms),
+        unsigned(s.follow.armed), unsigned(s.follow.active), unsigned(s.follow.yaw_can),
+        static_cast<unsigned long>(s.follow.yaw_age_ms), static_cast<long>(s.follow.yaw_deg * 100.0f),
+        static_cast<long>(s.follow.command.wz_rad_s * 1000.0f));
     if (used < 0 || size_t(used) >= kBufferSize) { return; }
     for (uint8_t i = 0; i < kWheelCount; ++i) {
         const int n = snprintf(text + used, kBufferSize - used,

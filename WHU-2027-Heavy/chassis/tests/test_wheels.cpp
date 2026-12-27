@@ -1,5 +1,8 @@
 // PC test. Only the MCU, RTOS and CAN FIFO are simulated.
 #include "app_chassis.h"
+#include "chassis_follow.hpp"
+#include "usart.h"
+#include "yaw_link.h"
 #include "wheel_debug.hpp"
 #include "dvc_dji_motor.hpp"
 #include <cassert>
@@ -12,6 +15,9 @@
 using namespace chassis_app;
 static FDCAN_HandleTypeDef ports[] = {{1}, {2}, {3}};
 static auto* expected = &ports[kWheelCan - 1];
+static auto* linkPort = &ports[kYawCan - 1];
+static BspFdcanObserver observer = nullptr;
+static BspFdcanStats linkStats{};
 static BspFdcanStats stats{};
 static uint32_t now = 0, space = 4, failId = 0;
 static int initMask = 0, frames = 0;
@@ -24,11 +30,17 @@ void MX_FDCAN3_Init() { initMask |= 4; }
 uint32_t HAL_GetTick() { return now; }
 uint32_t HAL_FDCAN_GetTxFifoFreeLevel(FDCAN_HandleTypeDef*) { return space; }
 FDCAN_HandleTypeDef* bspFdcanGetHandle(uint8_t index) { return &ports[index - 1]; }
-void bspFdcanInitBus(FDCAN_HandleTypeDef* bus) { assert(bus == expected); }
+void bspFdcanInitBus(FDCAN_HandleTypeDef* bus) { assert(bus == expected || bus == linkPort); }
+bool bspFdcanAddObserver(BspFdcanObserver callback)
+{
+    assert(!observer);
+    observer = callback;
+    return true;
+}
 bool bspFdcanGetStats(FDCAN_HandleTypeDef* bus, BspFdcanStats* out)
 {
-    assert(bus == expected);
-    *out = stats;
+    assert(bus == expected || bus == linkPort);
+    *out = bus == expected ? stats : linkStats;
     return true;
 }
 bool bspFdcanSend(FDCAN_HandleTypeDef* bus, uint32_t id, const uint8_t* bytes, uint8_t len)
@@ -93,10 +105,13 @@ static void checkTargets(const char* command, int a, int b, int c, int d, int e,
     }
 }
 
+static void testFollowLink();
+
 int main()
 {
     Chassis_Init();
-    assert(initMask == (1 << (kWheelCan - 1)));
+    assert(initMask == ((1 << (kWheelCan - 1)) | (1 << (kYawCan - 1))));
+    assert(linkPort != expected && observer && g_wheel_cmd.mode == kRadioFollow);
     assert(MotorBase::motorCount() == 6);
     for (uint8_t i = 0; i < kWheelCount; ++i) {
         const float reduction = i < 4 ? 3591.0f / 187.0f : 268.0f / 17.0f;
@@ -104,6 +119,9 @@ int main()
     }
     Chassis_Control();
     stopped(State::Idle);
+    g_wheel_cmd.mode = 0;
+    Chassis_Control();
+    stopped(State::Stop);
     uint8_t bad[8]{};
     bspFdcanRxHandler(&ports[kWheelCan % 3], 0x205, bad, 8);
     bspFdcanRxHandler(expected, 0x205, bad, 7);
@@ -132,6 +150,7 @@ int main()
 
     checkTargets("V 300 0 0\n",300,300,300,300,255,255);
     assert(sent[0]<0 && sent[1]>0 && sent[2]>0 && sent[3]<0);
+    assert(sent[4] * kForwardSign[4] > 0 && sent[5] * kForwardSign[5] > 0);
     // Inject rotor feedback, then check the actual DjiMotor output-shaft conversion.
     for (uint8_t i = 0; i < kWheelCount; ++i) {
         feedback(i + 1, g_wheel_status.output.target[i] * kForwardSign[i]);
@@ -157,12 +176,15 @@ int main()
     receive("V 0 0 400\n");
     run();
     assert(g_wheel_status.output.target[0] == kMaxStepRpm);
-    assert(g_wheel_status.output.target[4] == -int(kMaxStepRpm*kOmniYawRatio + 0.5f));
+    const int firstOmniStep = int(kMaxStepRpm*kOmniYawRatio + 0.5f);
+    assert(g_wheel_status.output.target[4] == firstOmniStep);   // Right advances on positive yaw.
+    assert(g_wheel_status.output.target[5] == -firstOmniStep);  // Left reverses.
     // Independent expectations from the measured wheel geometry, not the firmware ratio.
-    checkTargets("V 0 0 400\n",400,-400,-400,400,-165,165);
+    checkTargets("V 0 0 400\n",400,-400,-400,400,165,-165);
     for (int i = 0; i < 4; ++i) assert(sent[i] < 0);
-    checkTargets("V 0 0 -1000\n",-1000,1000,1000,-1000,412,-412);
-    checkTargets("V 200 50 -100\n",150,250,350,50,211,129);
+    assert(sent[4] * kForwardSign[4] > 0 && sent[5] * kForwardSign[5] < 0);
+    checkTargets("V 0 0 -1000\n",-1000,1000,1000,-1000,-412,412);
+    checkTargets("V 200 50 -100\n",150,250,350,50,129,211);
     checkTargets("V 800 800 0\n",1000,0,1000,0,425,425);
     assert(std::abs(int(sent[0])) == kMaxCurrentRaw);
     run(6,31);
@@ -292,7 +314,7 @@ int main()
     cmd.yaw = -100;
     cmd.seq = 17;
     run(40);
-    const int mixed[] = {150,250,350,50,211,129};
+    const int mixed[] = {150,250,350,50,129,211};
     for (int i = 0; i < 6; ++i) assert(g_wheel_status.output.target[i] == mixed[i]);
     run(6, 31);
     stopped(State::Offline);
@@ -344,4 +366,336 @@ int main()
     run(2);
     stopped(State::Stop);
     std::puts("PASS USB backup, STOP priority, disconnect, invalid mode and handover");
+
+    FollowController follow;
+    assert(wrapYawDeg(180) == -180 && wrapYawDeg(-180) == -180);
+    assert(wrapYawDeg(359) == -1 && wrapYawDeg(-359) == 1);
+    assert(follow.update(0, 0, 2.999f).wz_rad_s == 0);
+    assert(follow.update(0, 0, -2.999f).wz_rad_s == 0);
+    const BodyVelocity edge = follow.update(4, -4, 3);
+    assert(edge.vx_mps == 3 && edge.vy_mps == -3);
+    assert(std::fabs(edge.wz_rad_s - 0.903f) < 1e-5f);
+    assert(std::fabs(follow.update(0, 0, 3).wz_rad_s - 0.606f) < 1e-5f);
+    for (int i = 0; i < 100; ++i) { follow.update(0, 0, 3); }
+    assert(std::fabs(follow.update(0, 0, 3).wz_rad_s - 0.65f) < 1e-5f);
+    follow.reset();
+    assert(std::fabs(follow.update(0, 0, -3).wz_rad_s + 0.903f) < 1e-5f);
+    assert(follow.update(0, 0, 179).wz_rad_s == 5);
+    assert(follow.update(0, 0, 181).wz_rad_s == -5);
+    std::puts("PASS Hero yaw sign, wrapping, deadband boundary, discrete PID, reset and limits");
+
+    // Ideal kinematic round trip with independent dimensions and rotor ratios.
+    Feedback ideal{};
+    const BodyVelocity combined{0.1f, -0.05f, 0.25f};
+    FollowController::wheelTargets(combined, ideal.rpm);
+    const double omni = 3.141592653589793 * 0.1524 * 17 / (60 * 268);
+    assert(ideal.rpm[4] == std::lround((0.1 + 0.1915 * 0.25) / omni));
+    assert(ideal.rpm[5] == std::lround((0.1 - 0.1915 * 0.25) / omni));
+    const BodyVelocity measured = estimateVelocity(ideal);
+    assert(std::fabs(measured.vx_mps - 0.1f) < 0.00025f);
+    assert(std::fabs(measured.vy_mps + 0.05f) < 0.00025f);
+    assert(std::fabs(measured.wz_rad_s - 0.25f) < 0.0006f);
+    std::puts("PASS Heavy SI units, six-wheel inverse kinematics and body velocity estimate");
+    testFollowLink();
+}
+
+static void linkFrame(uint32_t id, const uint8_t* payload, uint8_t len = 8,
+                      FDCAN_HandleTypeDef* port = linkPort, uint32_t format = FDCAN_CLASSIC_CAN)
+{
+    FDCAN_RxHeaderTypeDef hdr{id, format};
+    bspFdcanRxHandler(port, id, payload, len);
+    observer(port, &hdr, payload, len);
+}
+
+static DMA_HandleTypeDef dma{};
+UART_HandleTypeDef huart7{&dma};
+static uint8_t* uartBytes;
+static uint16_t capacity;
+static bool dmaReady, uartReady;
+void MX_DMA_Init() { dmaReady = true; }
+void MX_UART7_Init() { assert(dmaReady); uartReady = true; }
+int HAL_UART_Receive_DMA(UART_HandleTypeDef* port, uint8_t* data, uint16_t size)
+{
+    assert(uartReady && port == &huart7 && uint64_t(data) % 32 == 0);
+    uartBytes = data;
+    dma.remaining = capacity = size;
+    return HAL_OK;
+}
+int HAL_UART_AbortReceive(UART_HandleTypeDef* port)
+{
+    assert(port == &huart7);
+    return HAL_OK;
+}
+
+static void serial(uint8_t byte)
+{
+    uartBytes[capacity - dma.remaining] = byte;
+    if (--dma.remaining == 0) { dma.remaining = capacity; }
+}
+
+// Independent bit packing and bitwise CRC for the Hero 21-byte VT13 frame.
+static void radio(int mode, int x = 0, int y = 0, int keys = 0, bool bad = false, bool split = false)
+{
+    uint8_t bytes[21] = {0xa9, 0x53};
+    const uint64_t fields = 1024ULL | (1024ULL << 11) | (uint64_t(1024 + x) << 22)
+                          | (uint64_t(1024 + y) << 33) | (uint64_t(mode) << 44)
+                          | (1024ULL << 49);
+    for (int i = 0; i < 8; ++i) { bytes[2+i] = uint8_t(fields >> (8*i)); }
+    bytes[17] = uint8_t(keys);
+    bytes[18] = uint8_t(keys >> 8);
+    uint16_t crc = 0xffff;
+    for (int i = 0; i < 19; ++i) {
+        crc ^= bytes[i];
+        for (int j = 0; j < 8; ++j) { crc = (crc >> 1) ^ ((crc & 1) ? 0x8408 : 0); }
+    }
+    bytes[19] = uint8_t(crc) ^ bad;
+    bytes[20] = uint8_t(crc >> 8);
+    for (int i = 0; i < 21; ++i) {
+        serial(bytes[i]);
+        if (i == 7 && split) { run(); }
+    }
+}
+
+static uint16_t serialNo = 65533;
+static void yawFrame(int cdeg = 0, bool valid = true)
+{
+    uint8_t data[8]{};
+    heavy_yaw_pack(data, cdeg, ++serialNo, valid);
+    linkFrame(HEAVY_YAW_CAN_ID, data);
+}
+
+static void enableFollow(int mode = 1)
+{
+    radio(0);
+    run();
+    stopped(State::Stop);
+    assert(g_wheel_status.follow.armed);
+    radio(mode);
+    yawFrame();
+    run();
+    assert(g_wheel_status.output.active == kAllWheels && g_wheel_status.follow.active);
+}
+
+static void testFollowLink()
+{
+    auto& cmd = g_wheel_cmd;
+    const auto& f = g_wheel_status.follow;
+    cmd.mode = 3;
+    cmd.seq = 0;
+    run();
+    stopped(State::Stop);
+    assert(f.yaw_can == kYawCan);
+    uint8_t data[8]{};
+    heavy_yaw_pack(data, -2250, 0x1234, 1);
+    const uint8_t golden[8] = {0x59, 1, 0xf7, 0x36, 1, 0, 0x12, 0x34};
+    assert(std::memcmp(data, golden, 8) == 0);
+    linkFrame(HEAVY_YAW_CAN_ID, data, 8, expected);
+    linkFrame(0x205, data);
+    linkFrame(0x002, data);
+    linkFrame(HEAVY_YAW_CAN_ID, data, 8, linkPort, 1);
+    run();
+    assert(f.yaw_age_ms == UINT32_MAX);
+    yawFrame(2250);
+    radio(1);
+    run();
+    stopped(State::Stop);
+    assert(!f.armed && f.yaw_deg == 22.5f);
+    radio(0);
+    run();
+    radio(1, 500);
+    run();
+    stopped(State::Stop);
+    assert(!f.armed);
+    enableFollow();
+    yawFrame(2250); // sequence wraps to zero
+    run();
+    assert(f.yaw_sequence == 0 && f.command.wz_rad_s == 5);
+    assert(g_wheel_status.output.target[4] == 4 && g_wheel_status.output.target[5] == -4);
+    for (int i = 0; i < 120; ++i) {
+        if (!(i % 5)) { radio(1); }
+        yawFrame(2250);
+        run();
+    }
+    assert(g_wheel_status.output.target[0] == 1000 && g_wheel_status.output.target[4] == 412);
+    assert(g_wheel_status.output.target[1] == -1000 && g_wheel_status.output.target[5] == -412);
+    yawFrame(-2250);
+    run();
+    assert(f.command.wz_rad_s == -5);
+    yawFrame(-1);
+    run();
+    assert(f.command.wz_rad_s == 0);
+    std::puts("PASS separate yaw CAN, golden packet, sequence wrap, neutral arming, six-wheel yaw and slew");
+
+    serial(0x71);
+    serial(0xa9);
+    radio(1, 300, -300, 0, false, true);
+    run();
+    assert(f.rc_forward == 0 && f.rc_left == 0);
+    radio(1, 660, -330);
+    run();
+    assert(f.rc_forward == 1 && f.rc_left == 0.5f && f.ch2 == 660 && f.ch3 == -330);
+    assert(f.command.vx_mps > 0 && f.command.vx_mps < 0.01f && f.command.vy_mps > 0);
+    enableFollow(2);
+    radio(2, 0, 0, 0x05);
+    run();
+    assert(f.rc_forward == 0.6f && f.rc_left == 0.6f);
+    radio(2, 0, 0, 0x1a);
+    run();
+    assert(f.rc_forward == -1 && f.rc_left == -1);
+    radio(2, 0, 0, 0x0f);
+    run();
+    assert(f.rc_forward == 0 && f.rc_left == 0);
+    assert(f.command.vx_mps == 0 && f.command.vy_mps == 0);
+    radio(2, 0, 0, 0, true);
+    radio(2);
+    run();
+    stopped(State::Invalid);
+    assert(!f.armed);
+    for (int error : {3,5,8}) {
+        enableFollow();
+        if (error == 8) { radio(1, 701); }
+        else { radio(error); }  // illegal switch, pause
+        run();
+        stopped(State::Invalid);
+    }
+    enableFollow();
+    radio(0);
+    radio(1);
+    run();
+    stopped(State::Stop);
+    assert(!f.armed);
+    enableFollow();
+    HAL_UART_ErrorCallback(&huart7);
+    run();
+    stopped(State::Invalid);
+    std::puts("PASS VT13 DMA stream, split frame, N sticks, S keyboard, CRC, switch, pause and UART recovery");
+
+    now = 0xfffffff0u;
+    run(); // discard DMA contents after a simulated long scheduling gap
+    for (int missing = 0; missing < 2; ++missing) {
+        enableFollow();
+        const int cycles = (missing == 0 ? kYawTimeoutMs : kRcTimeoutMs) / kPeriodMs;
+        for (int i = 1; i <= cycles; ++i) {
+            if (missing == 0) {
+                radio(1);
+                heavy_yaw_pack(data, 4500, serialNo, 1);
+                linkFrame(HEAVY_YAW_CAN_ID, data);
+            } else { yawFrame(500); }
+            run();
+            if (i < cycles) { assert(f.active); }
+        }
+        stopped(State::Timeout);
+        radio(1);
+        yawFrame();
+        run();
+        stopped(State::Timeout);
+        assert(!f.armed);
+    }
+    enableFollow();
+    heavy_yaw_pack(data, 500, serialNo - 1, 1);
+    linkFrame(HEAVY_YAW_CAN_ID, data);
+    run();
+    assert(f.yaw_deg == 0 && f.yaw_age_ms == kPeriodMs);
+    yawFrame(0, false);
+    yawFrame();
+    run();
+    stopped(State::Invalid);
+    enableFollow();
+    linkFrame(HEAVY_YAW_CAN_ID, data, 7);
+    run();
+    stopped(State::Invalid);
+    enableFollow();
+    data[2] = 0x7f;
+    linkFrame(HEAVY_YAW_CAN_ID, data);
+    run();
+    stopped(State::Invalid);
+    std::puts("PASS independent VT13/yaw timeout, tick wrap, duplicate, out-of-order and invalid yaw");
+
+    enableFollow();
+    receive("STOP\n");
+    run(2);
+    stopped(State::Stop);
+    assert(!f.armed);
+    enableFollow();
+    linkStats.bus_off = true;
+    run();
+    linkStats.bus_off = false;
+    run();
+    stopped(State::CanFault);
+    enableFollow();
+    ++linkStats.rx_lost;
+    run();
+    stopped(State::CanFault);
+    enableFollow();
+    failId = 0x1ff;
+    run(2);
+    stopped(State::CanFault);
+    enableFollow();
+    run(6, 31);
+    run();
+    stopped(State::Offline);
+    assert(!f.armed);
+    std::puts("PASS USB STOP, link bus-off, RX loss, wheel disconnect and TX failure latch");
+
+    cmd.mode = 4;
+    cmd.forward = 300;
+    cmd.left = 0;
+    cmd.yaw = 1000;
+    run();
+    stopped(State::Stop);
+    cmd.seq = 1;
+    for (uint32_t i = 0; i < kPulseMs / kPeriodMs; ++i) {
+        yawFrame(i < 40 ? 0 : -500);
+        run();
+        assert(f.active);
+        if (i == 39) {
+            assert(g_wheel_status.output.target[0] == 300 && g_wheel_status.output.target[4] == 255);
+        }
+        if (i >= 40) { assert(f.command.wz_rad_s < 0); }
+    }
+    run();
+    stopped(State::Timeout);
+    cmd.seq = 2;
+    run();
+    assert(f.active);
+    cmd.seq = 0;
+    run();
+    stopped(State::Stop);
+    cmd.seq = 3;
+    run();
+    run(kYawTimeoutMs / kPeriodMs);
+    stopped(State::Timeout);
+    yawFrame();
+    run();
+    stopped(State::Timeout);
+    std::puts("PASS DAP follow with live board yaw, one-second limit, explicit stop and stale yaw");
+
+    // A stationary gimbal and ideal wheel tracking. The plant integrates measured
+    // wheel RPM using the drawing dimensions, not the yaw PID's requested rate.
+    cmd.mode = 3;
+    run();
+    for (double offset : {5.0, -10.0, 45.0, -90.0, 179.0, -179.0}) {
+        enableFollow();
+        double angle = offset;
+        for (int i = 0; i < 2000; ++i) {
+            if (!(i % 5)) { radio(1); }
+            if (!(i % 2)) { yawFrame(int(std::lround(angle * 100))); }
+            const auto& rpm = g_wheel_status.output.target;
+            for (int j = 0; j < 6; ++j) { feedback(j + 1, rpm[j] * kForwardSign[j]); }
+            const double arm = 0.395;
+            const double mps = 3.141592653589793 * 0.15776 * 187 / (60 * 3591);
+            const double wz = (rpm[0] - rpm[1] - rpm[2] + rpm[3]) * mps / (4 * arm);
+            angle -= wz * 0.002 * 180 / 3.141592653589793;
+            Chassis_Control();
+            now += 2;
+            assert(f.active && std::fabs(f.measured.wz_rad_s - wz) < 1e-5);
+            if (!i) { assert(offset * rpm[0] > 0 && offset * rpm[4] > 0 && offset * rpm[5] < 0); }
+        }
+        assert(std::fabs(angle) < 3 && f.command.wz_rad_s == 0);
+        for (int rpm : g_wheel_status.output.target) { assert(rpm == 0); }
+    }
+    radio(0);
+    run();
+    stopped(State::Stop);
+    std::puts("PASS ideal closed-loop yaw convergence for six offsets from -179 to +179 deg");
 }

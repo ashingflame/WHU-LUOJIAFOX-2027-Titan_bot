@@ -9,9 +9,9 @@ static_assert(WHEEL_CAN >= 1 && WHEEL_CAN <= 3, "WHEEL_CAN must be 1, 2 or 3");
 constexpr uint8_t kWheelCan = WHEEL_CAN;
 constexpr uint8_t kWheelCount = 6;
 constexpr uint8_t kAllWheels = (1U << kWheelCount) - 1U;
-// 下标 = 电调 ID - 1。以驱动车身前进为正，1~4 沿用英雄，5 左 6 右待实测。
+// 下标 = 电调 ID - 1。以驱动车身前进为正，1~4 沿用英雄。右全向轮 ID 5、左全向轮 ID 6，镜像安装方向待实测。
 // DjiMotor::sendGroup 会在发送时乘安装方向，反馈原始 RPM 在读取时乘一次。
-constexpr int8_t kForwardSign[kWheelCount] = {-1, +1, +1, -1, +1, -1};
+constexpr int8_t kForwardSign[kWheelCount] = {-1, +1, +1, -1, -1, +1};
 
 // 机械模型尺寸 (mm)。四角麦轮轴心矩形中心为原点，前为 +x，左为 +y。
 constexpr float kMecanumWheelbaseMm = 407.0f;
@@ -59,5 +59,31 @@ constexpr SpeedGains kMecanumGains = {
     2000.0f
 };
 constexpr SpeedGains kOmniGains = kMecanumGains;
+
+// 英雄 RMUC 跟随模式。角度用度，角速度用 rad/s，增益按 2 ms 逐拍计算。
+static_assert(kPeriodMs == 2, "Retune the discrete yaw loop when changing the period");
+constexpr float kFollowDeadbandDeg = 3.0f;
+constexpr float kFollowKp = 0.2f;
+constexpr float kFollowKi = 0.001f;
+constexpr float kFollowKd = 0.1f;
+constexpr float kFollowMaxIntegral = 0.05f;
+constexpr float kFollowMaxYawRate = 5.0f;
+constexpr float kFollowMaxAxisMps = 3.0f;
+
+// 物理量转换使用重装的实际轮径和轮距。架空调试仍保留现有六轮限幅。
+constexpr float kMecanumMpsPerRpm = 3.141592654f * kMecanumDiameterMm / (60000.0f * kMecanumReduction);
+constexpr float kMecanumYawArmM = (kMecanumWheelbaseMm + kMecanumTrackMm) / 2000.0f;
+
+// 遥控器直连底盘，云台板提供相对角。零位和方向由云台板标定。
+constexpr uint8_t kYawCan = YAW_CAN;
+static_assert((YAW_CAN == 2 || YAW_CAN == 3) && YAW_CAN != WHEEL_CAN, "Invalid yaw bus");
+constexpr uint32_t kYawTimeoutMs = 50;
+constexpr uint32_t kRcTimeoutMs = 100;
+constexpr int kVt13Deadband = 300;     // 英雄 N 档 ch_2、ch_3
+constexpr float kVt13Range = 660.0f;
+constexpr float kKeyboardNormal = 1.5f / 2.5f; // S 档，Shift 为满幅
+constexpr float kRcFilterX = 0.1666666667f;
+constexpr float kRcFilterY = 0.3333333333f;
+constexpr float kRcMaxMps = kMaxDebugRpm * kMecanumMpsPerRpm;
 
 } // namespace chassis_app
