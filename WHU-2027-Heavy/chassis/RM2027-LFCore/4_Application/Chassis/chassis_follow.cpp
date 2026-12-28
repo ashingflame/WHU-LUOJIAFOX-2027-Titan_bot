@@ -39,11 +39,11 @@ BodyVelocity FollowController::update(float vx_mps, float vy_mps, float yaw_deg)
     return target;
 }
 
-void FollowController::wheelTargets(const BodyVelocity& command, int16_t (&rpm)[kWheelCount])
+void FollowController::wheelTargets(const BodyVelocity& command, int rpmLimit, int16_t (&rpm)[kWheelCount])
 {
     // 保持浮点精度到混控的最后一步，六轮统一缩放、取整。
     mixWheelRpm(command.vx_mps / kMecanumMpsPerRpm, command.vy_mps / kMecanumMpsPerRpm,
-                command.wz_rad_s * kMecanumYawArmM / kMecanumMpsPerRpm, rpm);
+                command.wz_rad_s * kMecanumYawArmM / kMecanumMpsPerRpm, rpmLimit, rpm);
 }
 
 BodyVelocity estimateVelocity(const Feedback& fb)

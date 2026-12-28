@@ -24,7 +24,7 @@ private:
 
 // EmberProbe 运行时只写自然对齐的 32 位标量。先填参数，最后改变 seq。
 struct ProbeCommand {
-    uint32_t mode; // 0 USB，1 单轮，2 直接混控，3 遥控跟随，4 探针平移 + 云台相对角跟随。
+    uint32_t mode; // 0 USB，1 单轮，2 混控，3 遥控跟随，4 探针跟随。架空测试 5、6 默认禁用。
     uint32_t id;
     int32_t rpm;
     int32_t forward, left, yaw;
@@ -41,6 +41,7 @@ struct WheelStatus {
     uint32_t tx_failed;
     bool bus_off;
     FollowStatus follow;
+    TrajectoryStatus trajectory;
 };
 
 const char* stateName(State state);

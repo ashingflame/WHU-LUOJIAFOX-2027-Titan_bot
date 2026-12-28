@@ -21,7 +21,7 @@ struct Request {
 };
 
 // 三个分量均以单个麦轮的转子 RPM 表示。输出为各轮的电机转子 RPM。
-void mixWheelRpm(float forward, float left, float yaw, int16_t (&rpm)[kWheelCount]);
+void mixWheelRpm(float forward, float left, float yaw, int rpmLimit, int16_t (&rpm)[kWheelCount]);
 
 struct Feedback {
     int16_t rpm[kWheelCount] = {};

@@ -121,8 +121,8 @@ flowchart TD
 .\WHU-2027-Heavy\chassis\build.cmd 1 test 3  # 板间 CAN3
 ```
 
-在 VS Code 中直接打开 `WHU-2027-Heavy/chassis/`，按 `Ctrl+Shift+B` 默认编译板间 CAN2 版。CAN3 版在“运行生成任务”中另选。EmberProbe 选择[与板间端口对应的 ELF](./WHU-2027-Heavy/chassis/云台跟随.md)，使用 DAP-LINK 通过 SWD 采样。板载 USB CDC 可作备用。开始前先读 [接线、变量和点动步骤](./WHU-2027-Heavy/chassis/EmberProbe调试.md)。
+在 VS Code 中打开仓库根目录或 `WHU-2027-Heavy/chassis/`，按 `Ctrl+Shift+B` 默认测试并编译轮组 CAN1、板间 CAN2 版。板间 CAN3 版在“运行生成任务”中另选。EmberProbe 侧栏按工作区保存 ELF，默认版本应选 `chassis/build/can1/WHU_2027_Heavy_Chassis_CAN1.elf`。使用 DAP-LINK 通过 SWD 采样，板载 USB CDC 可作备用。开始前先读 [接线、变量和点动步骤](./WHU-2027-Heavy/chassis/EmberProbe调试.md)。
 
-**当前固件用于架空调试。** 上电进入 VT13 跟随待机，回 0 档并回中后切入 N 或 S。遥控数据和角度超时分别为 100 ms 和 50 ms。手动调试指令有效期为 1 秒。闭环保持零速时仍可能输出电流。暂停 CPU 会中断软件保护计时，带动力时请勿单步或打断点。
+**当前固件用于架空调试。** 上电进入 VT13 跟随待机，回 0 档并回中后切入 N 或 S。遥控数据和角度超时分别为 100 ms 和 50 ms。点动指令有效期为 1 秒。默认构建已禁用 90 秒轨迹和 10 秒轮轴同速测试，选择模式 5 或 6 会停车。闭环保持零速时仍可能输出电流。暂停 CPU 会中断软件保护计时，带动力时请勿单步或打断点。
 
 提交改动时，可按 [研发日志](./WHU-2027-Heavy/研发日志.md) 记录本人负责的内容、修改原因、验证结果和待办。涉及 CAN 分配、机械参数、调试变量或保护阈值的改动，请同步更新对应的底盘说明，方便下一位队员复现。

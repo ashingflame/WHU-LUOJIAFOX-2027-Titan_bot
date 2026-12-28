@@ -3,7 +3,7 @@
 
 namespace chassis_app {
 
-void mixWheelRpm(float forward, float left, float yaw, int16_t (&rpm)[kWheelCount])
+void mixWheelRpm(float forward, float left, float yaw, int rpmLimit, int16_t (&rpm)[kWheelCount])
 {
     // 四角按英雄 ID 顺序。右全向轮 ID 5 的 y 为负，左全向轮 ID 6 的 y 为正。
     // v_x = vx - wz * y。轴线后移只改变滚子自由方向的 v_y = vy + wz * x。
@@ -14,11 +14,11 @@ void mixWheelRpm(float forward, float left, float yaw, int16_t (&rpm)[kWheelCoun
         forward + left - yaw, forward - left + yaw,
         omniForward + omniYaw, omniForward - omniYaw
     };
-    float peak = kMaxDebugRpm;
+    float peak = rpmLimit;
     for (float value : mixed) {
         if (basic_math::abs(value) > peak) { peak = basic_math::abs(value); }
     }
-    const float scale = kMaxDebugRpm / peak;
+    const float scale = rpmLimit / peak;
     for (uint8_t i = 0; i < kWheelCount; ++i) {
         rpm[i] = static_cast<int16_t>(std::lround(mixed[i] * scale));
     }
@@ -51,7 +51,7 @@ void WheelController::update(const Request& request, const Feedback& fb, uint32_
             return;
         }
         if (request.mix) {
-            mixWheelRpm(request.forward, request.left, request.yaw, goal_);
+            mixWheelRpm(request.forward, request.left, request.yaw, kMaxDebugRpm, goal_);
         }
         for (uint8_t i = 0; i < kWheelCount; ++i) {
             if (!request.mix) { goal_[i] = request.rpm[i]; }

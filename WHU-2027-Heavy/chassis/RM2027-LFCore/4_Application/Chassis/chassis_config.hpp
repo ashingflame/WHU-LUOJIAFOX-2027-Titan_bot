@@ -9,9 +9,9 @@ static_assert(WHEEL_CAN >= 1 && WHEEL_CAN <= 3, "WHEEL_CAN must be 1, 2 or 3");
 constexpr uint8_t kWheelCan = WHEEL_CAN;
 constexpr uint8_t kWheelCount = 6;
 constexpr uint8_t kAllWheels = (1U << kWheelCount) - 1U;
-// 下标 = 电调 ID - 1。以驱动车身前进为正，1~4 沿用英雄。右全向轮 ID 5、左全向轮 ID 6，镜像安装方向待实测。
+// 下标 = 电调 ID - 1。以驱动车身前进为正，1~4 沿用英雄。按架空前进观察修正右全向轮 ID 5、左全向轮 ID 6。
 // DjiMotor::sendGroup 会在发送时乘安装方向，反馈原始 RPM 在读取时乘一次。
-constexpr int8_t kForwardSign[kWheelCount] = {-1, +1, +1, -1, -1, +1};
+constexpr int8_t kForwardSign[kWheelCount] = {-1, +1, +1, -1, +1, -1};
 
 // 机械模型尺寸 (mm)。四角麦轮轴心矩形中心为原点，前为 +x，左为 +y。
 constexpr float kMecanumWheelbaseMm = 407.0f;
@@ -40,7 +40,9 @@ constexpr uint32_t kPeriodMs = 2;
 constexpr float kDt = kPeriodMs * 0.001f;
 constexpr uint32_t kFeedbackTimeoutMs = 10;
 constexpr uint32_t kPulseMs = 1000;
-constexpr int kMaxDebugRpm = 1000;        // 电机转子 RPM，非车轮 RPM
+// 转子 RPM。调试与 VT13 分开限速，遥控的平移量程和混控后的轮速都受 kMaxRcRpm 限制。
+constexpr int kMaxDebugRpm = 2000;        // USB、DAP 单轮、混控及探针跟随
+constexpr int kMaxRcRpm = 1000;           // VT13 云台跟随
 constexpr int kMaxStepRpm = 10;           // 每次 2 ms，停机时直接归零
 constexpr float kMaxCurrentRaw = 3000.0f; // C620 指令单位，调试限幅
 constexpr uint8_t kStopTemperatureC = 70;
@@ -84,6 +86,12 @@ constexpr float kVt13Range = 660.0f;
 constexpr float kKeyboardNormal = 1.5f / 2.5f; // S 档，Shift 为满幅
 constexpr float kRcFilterX = 0.1666666667f;
 constexpr float kRcFilterY = 0.3333333333f;
-constexpr float kRcMaxMps = kMaxDebugRpm * kMecanumMpsPerRpm;
+constexpr float kRcMaxMps = kMaxRcRpm * kMecanumMpsPerRpm;
 
 } // namespace chassis_app
+
+// 仅架空测试时取消下一行注释。默认不编译模式 5（90 秒轨迹）和模式 6（10 秒轮轴同速）。
+// #define CHASSIS_ENABLE_TIMED_WHEEL_TESTS 1
+#ifndef CHASSIS_ENABLE_TIMED_WHEEL_TESTS
+#define CHASSIS_ENABLE_TIMED_WHEEL_TESTS 0
+#endif

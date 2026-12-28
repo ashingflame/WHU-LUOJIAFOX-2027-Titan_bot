@@ -106,6 +106,7 @@ static void checkTargets(const char* command, int a, int b, int c, int d, int e,
 }
 
 static void testFollowLink();
+static void testTrajectory();
 
 int main()
 {
@@ -150,10 +151,12 @@ int main()
 
     checkTargets("V 300 0 0\n",300,300,300,300,255,255);
     assert(sent[0]<0 && sent[1]>0 && sent[2]>0 && sent[3]<0);
-    assert(sent[4] * kForwardSign[4] > 0 && sent[5] * kForwardSign[5] > 0);
+    // Check raw CAN signs independently of the configured direction table.
+    assert(sent[4] > 0 && sent[5] < 0);  // Right ID 5, left ID 6.
     // Inject rotor feedback, then check the actual DjiMotor output-shaft conversion.
+    constexpr int16_t forwardRawRpm[] = {-300, 300, 300, -300, 255, -255};
     for (uint8_t i = 0; i < kWheelCount; ++i) {
-        feedback(i + 1, g_wheel_status.output.target[i] * kForwardSign[i]);
+        feedback(i + 1, forwardRawRpm[i]);
         auto* motor = static_cast<DjiMotor*>(MotorBase::motorAt(i));
         const double speedMmS = motor->data().velocity_rad_s * (i < 4 ? 78.88 : 76.2);
         assert(std::abs(speedMmS - 129.05) < 0.05);
@@ -161,6 +164,7 @@ int main()
     Chassis_Control();
     for (int i = 0; i < 6; ++i) assert(g_wheel_status.feedback.rpm[i] == (i < 4 ? 300 : 255));
     checkTargets("V -300 0 0\n",-300,-300,-300,-300,-255,-255);
+    assert(sent[4] < 0 && sent[5] > 0);
     std::puts("PASS XROLL 17/268, stock M3508, 300/255 rotor RPM and matching rim speeds");
     receive("STOP\n");
     run();
@@ -182,10 +186,11 @@ int main()
     // Independent expectations from the measured wheel geometry, not the firmware ratio.
     checkTargets("V 0 0 400\n",400,-400,-400,400,165,-165);
     for (int i = 0; i < 4; ++i) assert(sent[i] < 0);
-    assert(sent[4] * kForwardSign[4] > 0 && sent[5] * kForwardSign[5] < 0);
+    assert(sent[4] > 0 && sent[5] > 0);  // CCW: right forward, left backward.
     checkTargets("V 0 0 -1000\n",-1000,1000,1000,-1000,-412,412);
     checkTargets("V 200 50 -100\n",150,250,350,50,129,211);
-    checkTargets("V 800 800 0\n",1000,0,1000,0,425,425);
+    checkTargets("V 800 800 0\n",1600,0,1600,0,680,680);
+    checkTargets("V 2000 2000 0\n",2000,0,2000,0,850,850);
     assert(std::abs(int(sent[0])) == kMaxCurrentRaw);
     run(6,31);
     stopped(State::Offline);
@@ -207,7 +212,14 @@ int main()
     WheelDebug_Disconnect();
     run();
     stopped(State::Stop);
-    const char* invalid[] = {"W 0 0\n","W 7 50\n","W 6 1001\n","W 1 100x\n",
+    receive("W 6 -2000\n");
+    run(200);
+    assert(g_wheel_status.output.active == 32 && g_wheel_status.output.target[5] == -2000);
+    receive("STOP\n");
+    run();
+    checkTargets("ALL 2000 -2000 0 0 2000 -2000\n",2000,-2000,0,0,2000,-2000);
+    const char* invalid[] = {"W 0 0\n","W 7 50\n","W 6 2001\n","W 1 100x\n",
+                             "V 0 -2001 0\n","ALL 0 0 0 0 0 2001\n",
                              "V 1 2\n","ALL 1 2 3 4 5\n","W 2 -99999999\n","V 1 2 3 4\n"};
     for (auto line : invalid) {
         receive(line);
@@ -301,9 +313,39 @@ int main()
     stopped(State::Invalid);
     std::puts("PASS DAP single wheel, staged edits, signed RPM, limits, one-shot and stop");
 
+    for (int sign : {1, -1}) {
+        cmd.rpm = sign * 2000;
+        ++cmd.seq;
+        for (int step = 1; step <= 200; ++step) {
+            run();
+            assert(g_wheel_status.output.active == 32);
+            assert(g_wheel_status.output.target[5] == sign * step * 10);
+            assert(std::abs(int(sent[5])) <= 3000);
+        }
+        run(300);
+        assert(g_wheel_status.output.target[5] == sign * 2000);
+        run();
+        stopped(State::Timeout);
+        cmd.rpm = sign * 2001;
+        ++cmd.seq;
+        run();
+        stopped(State::Invalid);
+    }
+    std::puts("PASS USB and DAP +/-2000 RPM, 400 ms ramp, current limit, 1 s timeout and +/-2001 rejection");
+
     cmd.mode = 2;
     run();
     stopped(State::Stop);
+    cmd.forward = cmd.left = 2000;
+    cmd.yaw = 0;
+    ++cmd.seq;
+    run(220);
+    const int capped[] = {2000, 0, 2000, 0, 850, 850};
+    for (int i = 0; i < 6; ++i) assert(g_wheel_status.output.target[i] == capped[i]);
+    cmd.forward = 2001;
+    ++cmd.seq;
+    run();
+    stopped(State::Invalid);
     cmd.forward = 300;
     cmd.left = cmd.yaw = 0;
     cmd.seq = 16;
@@ -387,7 +429,7 @@ int main()
     // Ideal kinematic round trip with independent dimensions and rotor ratios.
     Feedback ideal{};
     const BodyVelocity combined{0.1f, -0.05f, 0.25f};
-    FollowController::wheelTargets(combined, ideal.rpm);
+    FollowController::wheelTargets(combined, kMaxRcRpm, ideal.rpm);
     const double omni = 3.141592653589793 * 0.1524 * 17 / (60 * 268);
     assert(ideal.rpm[4] == std::lround((0.1 + 0.1915 * 0.25) / omni));
     assert(ideal.rpm[5] == std::lround((0.1 - 0.1915 * 0.25) / omni));
@@ -397,6 +439,7 @@ int main()
     assert(std::fabs(measured.wz_rad_s - 0.25f) < 0.0006f);
     std::puts("PASS Heavy SI units, six-wheel inverse kinematics and body velocity estimate");
     testFollowLink();
+    testTrajectory();
 }
 
 static void linkFrame(uint32_t id, const uint8_t* payload, uint8_t len = 8,
@@ -535,6 +578,15 @@ static void testFollowLink()
     run();
     assert(f.rc_forward == 1 && f.rc_left == 0.5f && f.ch2 == 660 && f.ch3 == -330);
     assert(f.command.vx_mps > 0 && f.command.vx_mps < 0.01f && f.command.vy_mps > 0);
+    for (int i = 0; i < 900; ++i) {
+        if (!(i % 5)) { radio(1, 660); }
+        yawFrame(0);
+        run();
+        for (int rpm : g_wheel_status.output.target) { assert(std::abs(rpm) <= 1000); }
+    }
+    assert(std::fabs(f.command.vx_mps - 1000 * kMecanumMpsPerRpm) < 0.0001f);
+    assert(g_wheel_status.output.target[0] == 1000 && g_wheel_status.output.target[4] == 850);
+    std::puts("PASS VT13 full stick and yaw still limited to 1000 RPM");
     enableFollow(2);
     radio(2, 0, 0, 0x05);
     run();
@@ -638,11 +690,21 @@ static void testFollowLink()
     std::puts("PASS USB STOP, link bus-off, RX loss, wheel disconnect and TX failure latch");
 
     cmd.mode = 4;
-    cmd.forward = 300;
+    cmd.forward = 2000;
     cmd.left = 0;
     cmd.yaw = 1000;
     run();
     stopped(State::Stop);
+    cmd.seq = 1;
+    for (int i = 0; i < 220; ++i) {
+        yawFrame(0);
+        run();
+    }
+    assert(f.active && g_wheel_status.output.target[0] == 2000 && g_wheel_status.output.target[4] == 1700);
+    cmd.seq = 0;
+    run();
+    stopped(State::Stop);
+    cmd.forward = 300;
     cmd.seq = 1;
     for (uint32_t i = 0; i < kPulseMs / kPeriodMs; ++i) {
         yawFrame(i < 40 ? 0 : -500);
@@ -698,4 +760,191 @@ static void testFollowLink()
     run();
     stopped(State::Stop);
     std::puts("PASS ideal closed-loop yaw convergence for six offsets from -179 to +179 deg");
+}
+
+static void testTrajectory()
+{
+    auto& cmd = g_wheel_cmd;
+    const auto& s = g_wheel_status;
+    const auto& path = s.trajectory;
+#if CHASSIS_ENABLE_TIMED_WHEEL_TESTS
+    cmd.mode = kProbeTrajectory;
+    cmd.seq = 1;  // stale command during handover
+    cmd.forward = -999;
+    cmd.yaw = -999;
+    run(60);
+    stopped(State::Stop);
+    assert(!path.phase);
+    cmd.seq = 0;
+    run();
+
+    // Simulate every control tick, including a HAL tick wrap during the first cycle.
+    now = UINT32_MAX - 15399U;
+    run();
+    cmd.seq = 1;
+    const int targets[3][6] = {
+        {232,  232,  232,  232, 198, 198},
+        {232, -232,  232, -232,   0,   0},
+        {144, -144, -144,  144,  59, -59}
+    };
+    for (uint32_t ms = 0; ms < 90000; ms += kPeriodMs) {
+        run();
+        const unsigned phase = (ms / 10000) % 3;
+        assert(path.elapsed_ms == ms && path.phase == phase + 1 && path.cycle == ms / 30000 + 1);
+        assert(!s.follow.active && s.output.state == State::Running && s.output.active == kAllWheels);
+        // Current can oppose the target during a transition. Verify both CAN slots
+        // against the controller output throughout the ramp and the steady phase.
+        assert(sent[4] == s.output.current[4]);
+        assert(sent[5] == -s.output.current[5]);
+        if (ms % 10000 >= 100) {  // allow the shared wheel speed ramp to settle
+            for (unsigned i = 0; i < kWheelCount; ++i) {
+                assert(s.output.target[i] == targets[phase][i]);
+            }
+        }
+    }
+    run();
+    stopped(State::Stop);
+    assert(!path.phase && path.elapsed_ms == 90000);
+    for (int rpm : s.output.target) { assert(rpm == 0); }
+    run(600);
+    stopped(State::Stop);
+    assert(path.elapsed_ms == 90000);
+    std::puts("PASS DAP trajectory: forward, left, CCW x3, exact 10 s phases, tick wrap, 90 s stop");
+
+    const auto start = [&]() {
+        cmd.seq = 0;
+        run();
+        stopped(State::Stop);
+        cmd.seq = 1;
+        run();
+        assert(path.phase == 1 && path.cycle == 1 && path.elapsed_ms == 0);
+    };
+    // A command sent to a detached MC02 must not launch later when the wheels reconnect.
+    cmd.seq = 0;
+    run(6, 0);
+    cmd.seq = 1;
+    run(1, 0);
+    stopped(State::Offline);
+    run(8);
+    stopped(State::Offline);
+    assert(!path.phase);
+    start();
+    now += kPulseMs;
+    run(2);
+    stopped(State::Timeout);
+    start();
+    cmd.seq = 0;
+    run();
+    stopped(State::Stop);
+    start();
+    receive("STOP\n");
+    run(3);
+    stopped(State::Stop);
+    start();
+    cmd.seq = 2;
+    run();
+    stopped(State::Invalid);
+    start();
+    run(6, 0x1F);
+    run(10);
+    stopped(State::Offline);
+    assert(!path.phase);
+    start();
+    failId = 0x1ff;
+    run(4);
+    stopped(State::CanFault);
+    start();
+    feedback(5, 0, kStopTemperatureC);
+    run(1, 0x2F);
+    run(4);
+    stopped(State::MotorFault);
+    start();
+    radio(1);
+    run();
+    run(kRcTimeoutMs / kPeriodMs);
+    stopped(State::Timeout);
+    start();
+    radio(0);
+    run();
+    stopped(State::Stop);
+    run(60);
+    stopped(State::Stop);
+    start();
+    cmd.mode = kRadioFollow;
+    run();
+    stopped(State::Stop);
+    assert(!path.phase && !s.follow.armed);
+    std::puts("PASS DAP trajectory: rearm, STOP, invalid sequence, wheel/CAN faults, RC loss and handover");
+
+    // Same output-shaft RPM despite different reductions. Switching modes with
+    // a stale seq must not start a run or inherit any of the previous setpoints.
+    cmd.mode = kProbeEqualWheelSpeed;
+    cmd.rpm = -2000;
+    cmd.seq = 1;
+    run(60);
+    stopped(State::Stop);
+    start();
+    int previous[kWheelCount]{};
+    for (unsigned ms = 0; ms < 10000; ms += kPeriodMs) {
+        if (ms) { run(); }
+        assert(path.elapsed_ms == ms && path.phase == 1 && path.cycle == 1);
+        assert(s.output.active == kAllWheels && !s.follow.active);
+        for (int i = 0; i < kWheelCount; ++i) {
+            const int rotor = s.output.target[i];
+            assert(rotor >= previous[i] && rotor - previous[i] <= 10);
+            assert(std::abs(int(sent[i])) <= 3000);
+            if (ms >= 160) {
+                assert(rotor == (i < 4 ? 768 : 631));
+                assert(std::fabs(rotor / (i < 4 ? 3591.0/187 : 268.0/17) - 40.0) < 0.03);
+            }
+            previous[i] = rotor;
+        }
+    }
+    run();
+    stopped(State::Stop);
+    assert(!path.phase && path.elapsed_ms == 10000);
+    run(550);
+    stopped(State::Stop);
+    assert(path.elapsed_ms == 10000);
+    std::puts("PASS mode 6: equal 40 wheel RPM, 768/631 rotor targets, ramp, 10 s stop and no replay");
+    start();
+    cmd.seq = 0;
+    run();
+    stopped(State::Stop);
+    start();
+    run(6, 0x1f);
+    stopped(State::Offline);
+    run(6);
+    stopped(State::Offline);
+    start();
+    cmd.mode = kProbeTrajectory;
+    run();
+    stopped(State::Stop);
+    assert(!path.phase);
+    std::puts("PASS mode 6: stop, feedback loss, no automatic restart, handover to original mode 5");
+#else
+    for (uint32_t mode : {5U, 6U}) {
+        // A stale command or a fresh 0 -> 1 must never arm either disabled mode.
+        cmd.mode = 1;
+        cmd.seq = 0;
+        run();
+        cmd.id = 5;
+        cmd.rpm = 200;
+        cmd.seq = 1;
+        run();
+        assert(s.output.active == 16);
+        cmd.mode = mode;
+        run();
+        stopped(State::Invalid);
+        cmd.seq = 0;
+        run();
+        stopped(State::Stop);
+        cmd.seq = 1;
+        run();
+        stopped(State::Invalid);
+        assert(!path.phase && !path.cycle && !path.elapsed_ms);
+        for (int rpm : s.output.target) { assert(rpm == 0); }
+    }
+    std::puts("PASS disabled modes 5 and 6: cancel active pulse and reject stale and new commands");
+#endif
 }

@@ -50,6 +50,7 @@ void ChassisInput::publish(Request next)
 
 void ChassisInput::stop(State reason)
 {
+    trajectory_ = {};
     status_.active = status_.armed = false;
     status_.command = {};
     follow_.reset();
@@ -76,6 +77,13 @@ const Request& ChassisInput::select(uint32_t mode, const Request& debug, const F
     const State fault = input_fault_;
     disabled_ = false;
     input_fault_ = State::Idle;
+#if CHASSIS_ENABLE_TIMED_WHEEL_TESTS
+    if (isTimedWheelTest(mode)) {
+        stepTimedTest(mode, debug, changed, disabled, now);
+        return current_;
+    }
+    trajectory_ = {};
+#endif
     if (mode != kRadioFollow && mode != kProbeFollow) {
         if (changed) {
             follow_.reset();
@@ -142,19 +150,25 @@ const Request& ChassisInput::select(uint32_t mode, const Request& debug, const F
     }
     status_.active = true;
     status_.command = follow_.update(vx, vy, status_.yaw_deg);
+    publishVelocity(status_.command, now, mode == kRadioFollow ? kMaxRcRpm : kMaxDebugRpm);
+    return current_;
+}
+
+void ChassisInput::publishVelocity(const BodyVelocity& command, uint32_t now, int rpmLimit)
+{
     Request next{};
     next.action = State::Running;
     next.active = kAllWheels;
     next.received_ms = now;
-    FollowController::wheelTargets(status_.command, next.rpm);
+    FollowController::wheelTargets(command, rpmLimit, next.rpm);
     publish(next);
-    return current_;
 }
 
 void ChassisInput::onOutput(State state)
 {
-    // 电机失联、过温、CAN 发送失败也撤销跟随，下一拍不重发。
-    if ((status_.active && state != State::Running) || (status_.armed && state == State::CanFault)) {
+    // 电机失联、过温、CAN 发送失败时撤销跟随或轨迹，下一拍不重发。
+    if (((status_.active || trajectory_.phase) && state != State::Running)
+        || (status_.armed && state == State::CanFault)) {
         stop(state);
     }
 }

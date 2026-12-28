@@ -15,7 +15,7 @@ class FollowController {
 public:
     void reset();
     BodyVelocity update(float vx_mps, float vy_mps, float yaw_deg);
-    static void wheelTargets(const BodyVelocity& command, int16_t (&rpm)[kWheelCount]);
+    static void wheelTargets(const BodyVelocity& command, int rpmLimit, int16_t (&rpm)[kWheelCount]);
 
 private:
     float integral_ = 0;

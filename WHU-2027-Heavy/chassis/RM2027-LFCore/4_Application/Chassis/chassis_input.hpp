@@ -6,6 +6,26 @@ namespace chassis_app {
 constexpr uint32_t kRadioFollow = 3;
 constexpr uint32_t kProbeFollow = 4;
 
+#if CHASSIS_ENABLE_TIMED_WHEEL_TESTS
+constexpr uint32_t kProbeTrajectory = 5;
+constexpr uint32_t kProbeEqualWheelSpeed = 6;
+
+constexpr bool isTimedWheelTest(uint32_t mode)
+{
+    return mode == kProbeTrajectory || mode == kProbeEqualWheelSpeed;
+}
+#else
+// 旧的探针命令按无效模式停车，不能触发运动。
+constexpr bool isTimedWheelTest(uint32_t) { return false; }
+#endif
+
+// 保留 EmberProbe 观察字段，未编入定时测试时始终为零。
+struct TrajectoryStatus {
+    uint32_t elapsed_ms = 0;
+    uint8_t cycle = 0;  // 运行时 1~3
+    uint8_t phase = 0;  // 0 停止，1 前进，2 左移，3 逆时针
+};
+
 struct RadioCommand {
     float forward = 0, left = 0;  // 归一化到 [-1, 1]，已过死区
     int16_t ch2 = 0, ch3 = 0;
@@ -33,12 +53,19 @@ public:
     const Request& select(uint32_t mode, const Request& debug, const Feedback& fb);
     void onOutput(State state);
     const FollowStatus& status() const { return status_; }
+    const TrajectoryStatus& trajectory() const { return trajectory_; }
 
 private:
     void publish(Request next);
+    void publishVelocity(const BodyVelocity& command, uint32_t now, int rpmLimit);
+#if CHASSIS_ENABLE_TIMED_WHEEL_TESTS
+    void stepTimedTest(uint32_t mode, const Request& debug, bool changed, bool disabled, uint32_t now);
+    bool trajectory_has_radio_ = false;
+#endif
     void stop(State reason);
     FollowController follow_{};
     FollowStatus status_{};
+    TrajectoryStatus trajectory_{};
     Request current_{};
     uint32_t debug_sequence_ = 0;
     uint32_t rc_ms_ = 0, yaw_ms_ = 0;

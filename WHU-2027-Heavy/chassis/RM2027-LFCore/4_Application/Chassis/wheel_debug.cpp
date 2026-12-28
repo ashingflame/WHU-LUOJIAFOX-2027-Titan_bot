@@ -141,7 +141,7 @@ Request DebugInput::latest(uint32_t now)
         used_ = 0;
         discard_ = false;
         probe_mode_ = mode;
-        cmd.action = mode <= kProbeFollow ? State::Stop : State::Invalid;
+        cmd.action = (mode <= kProbeFollow || isTimedWheelTest(mode)) ? State::Stop : State::Invalid;
     } else if (!mode || seq == probe_seq_) {
         return request_;
     } else if (!seq) {
@@ -149,7 +149,10 @@ Request DebugInput::latest(uint32_t now)
     } else {
         const auto valid = [](int32_t v) { return v >= -kMaxDebugRpm && v <= kMaxDebugRpm; };
         cmd.action = State::Invalid;
-        if (mode == 1) {
+        if (isTimedWheelTest(mode)) {
+            // 只接受一次明确的 0 -> 1，忽略之前点动留下的速度和轮号。
+            if (probe_seq_ == 0 && seq == 1) { cmd.action = State::Running; }
+        } else if (mode == 1) {
             const uint32_t id = g_wheel_cmd.id;
             const int32_t rpm = g_wheel_cmd.rpm;
             if (id >= 1 && id <= kWheelCount && valid(rpm)) {
