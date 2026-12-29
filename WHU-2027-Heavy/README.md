@@ -2,7 +2,7 @@
 
 [底盘工程](./chassis/) · [VT13 与云台跟随](./chassis/云台跟随.md) · [底盘源码导读](./chassis/底盘源码导读.md) · [EmberProbe 调试](./chassis/EmberProbe调试.md) · [研发日志](./研发日志.md)
 
-本项目使用达妙 MC02（STM32H723VGT6）和 RM2027-LFCore 开发重装机器人电控。当前仓库包含一个可独立编译的固件工程 [chassis](./chassis/)，已实现 VT13 直连底盘、相对 YAW 跟随和六轮速度闭环。轮组接 CAN1，板间 CAN2、CAN3 两种版本均可构建，实际端口待定。当前已离线验证，轮向、相对角、带载表现和控制参数待实测。
+本项目使用达妙 MC02（STM32H723VGT6）和 RM2027-LFCore 开发重装机器人电控。当前仓库包含一个可独立编译的固件工程 [chassis](./chassis/)，已实现 VT13 直连底盘、相对 YAW 跟随和六轮速度闭环。VT13 接 UART7，六轮接 CAN1，云台板通过 CAN3 发送相对 YAW。轮组运动已单独验证，VT13 和云台板联合控制待上车验证。
 
 ## 1　整体代码框架
 
@@ -42,7 +42,7 @@ WHU-2027-Heavy/
 ### 1.3　上电后代码如何运行
 
 1. [main.c](./chassis/Core/Src/main.c) 配置 MPU、缓存、HAL、时钟和 GPIO，调用 `Chassis_Init()`。
-2. [app_chassis.cpp](./chassis/RM2027-LFCore/4_Application/Chassis/app_chassis.cpp) 在 FDCAN1 注册六台 M3508，启动 UART7 DMA 接收 VT13，并在独立的 CAN2 或 CAN3 上监听相对角。
+2. [app_chassis.cpp](./chassis/RM2027-LFCore/4_Application/Chassis/app_chassis.cpp) 在 FDCAN1 注册六台 M3508，启动 UART7 DMA 接收 VT13，并在 CAN3 上接收云台板的相对角帧 `0x301`。
 3. [freertos.c](./chassis/Core/Src/freertos.c) 创建两个应用任务，`osKernelStart()` 启动调度。高优先级的 `Control_Task` 每 2 ms 运行一次，`WheelDebug_Task` 初始化 USB 并约每 100 ms 上报一次状态。
 4. CAN 接收中断到达时更新电机反馈。控制任务按自己的周期读取反馈，所以一条点动命令生效期间，速度环会计算多次。
 
@@ -117,12 +117,12 @@ flowchart TD
 在 Windows 上准备 GNU Make、PC 端 G++ 和 Arm GNU 工具链。在本仓库根目录运行以下命令，脚本会先执行 PC 测试，再构建 CAN1 固件，整个过程不烧录。
 
 ```powershell
-.\chassis\build.cmd 1 test 2  # 板间 CAN2，默认
-.\chassis\build.cmd 1 test 3  # 板间 CAN3
+.\chassis\build.cmd 1 test    # 默认轮组 CAN1、云台 CAN3
+.\chassis\build.cmd 1 test 2  # 仅供改接板间 CAN2 时使用
 ```
 
-在 VS Code 中直接打开 `chassis/`，按 `Ctrl+Shift+B` 默认编译板间 CAN2 版。CAN3 版在“运行生成任务”中另选。EmberProbe 选择[与板间端口对应的 ELF](./chassis/云台跟随.md)，使用 DAP-LINK 通过 SWD 采样。板载 USB CDC 可作备用。开始前先读 [接线、变量和点动步骤](./chassis/EmberProbe调试.md)。
+在 VS Code 中直接打开 `chassis/`，按 `Ctrl+Shift+B` 默认测试并编译轮组 CAN1、云台 CAN3 版。EmberProbe 侧栏按工作区保存 ELF，当前应选 `chassis/build/can1-yaw3/WHU_2027_Heavy_Chassis_CAN1_YAW3.elf`。使用 DAP-LINK 通过 SWD 采样。板载 USB CDC 可作备用。开始前先读 [接线、变量和点动步骤](./chassis/EmberProbe调试.md)。
 
-**当前固件用于架空调试。** 上电进入 VT13 跟随待机，回 0 档并回中后切入 N 或 S。遥控数据和角度超时分别为 100 ms 和 50 ms。手动调试指令有效期为 1 秒。闭环保持零速时仍可能输出电流。暂停 CPU 会中断软件保护计时，带动力时请勿单步或打断点。
+**当前固件用于架空调试。** 上电进入 VT13 跟随待机，遥控置 0 档并回中，松开 WASD，确认相对角有效后再切入 N 或 S。即使平移为零，底盘也会跟随偏转的云台。遥控数据和角度超时分别为 100 ms 和 50 ms。点动指令有效期为 1 秒。默认构建已禁用 90 秒轨迹和 10 秒轮轴同速测试，选择模式 5 或 6 会停车。闭环保持零速时仍可能输出电流。暂停 CPU 会中断软件保护计时，带动力时请勿单步或打断点。
 
 提交改动时，可按 [研发日志](./研发日志.md) 记录本人负责的内容、修改原因、验证结果和待办。涉及 CAN 分配、机械参数、调试变量或保护阈值的改动，请同步更新对应的底盘说明，方便下一位队员复现。

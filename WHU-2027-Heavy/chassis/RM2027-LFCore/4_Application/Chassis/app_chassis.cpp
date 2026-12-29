@@ -17,7 +17,36 @@ WheelController controller;
 DebugInput input;
 ChassisInput drive;
 FDCAN_HandleTypeDef* bus = nullptr;
+
+// 英雄的纵横向一阶滤波移到直连 VT13 的底盘板。回中后由轮速斜坡减速。
+float filterTranslation(float previous, float axis, float tau)
+{
+    if (axis == 0) { return 0.0f; }
+    return (tau * previous + kDt * axis * kRcMaxMps) / (tau + kDt);
+}
 } // namespace
+
+// Control_Task 每 2 ms 调用。VT13 只提供平移和使能，旋转始终来自板间相对 YAW。
+void chassis_app::ChassisInput::stepRadioFollow(bool stopRequested, uint32_t now)
+{
+    if (stopRequested) {
+        stop(State::Stop);
+        status_.armed = rc_seen_ && !status_.rc_enabled && status_.rc_neutral;
+        return;
+    }
+    if (!status_.armed) { return; }
+    if (!rc_seen_ || (status_.rc_enabled && !yaw_seen_)) {
+        stop(State::Timeout);
+        return;
+    }
+    if (!status_.rc_enabled) { return; }
+
+    const float vx = filterTranslation(status_.command.vx_mps, status_.rc_forward, kRcFilterX);
+    const float vy = filterTranslation(status_.command.vy_mps, status_.rc_left, kRcFilterY);
+    status_.command = follow_.update(vx, vy, status_.yaw_deg);
+    status_.active = true;
+    publishVelocity(status_.command, now, kMaxRcRpm);
+}
 
 #if CHASSIS_ENABLE_TIMED_WHEEL_TESTS
 namespace {

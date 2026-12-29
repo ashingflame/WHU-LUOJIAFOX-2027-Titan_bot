@@ -21,9 +21,8 @@ endif
 ifeq ($(filter 1 2 3,$(WHEEL_CAN)),)
   $(error WHEEL_CAN must be 1, 2 or 3)
 endif
-# 云台板间 CAN 必须与六轮分开。保留原默认 ELF 路径，另一端口使用独立构建目录。
-DEFAULT_YAW_CAN := $(if $(filter 2,$(WHEEL_CAN)),3,2)
-YAW_CAN ?= $(DEFAULT_YAW_CAN)
+# 实车为 CAN1 轮组、CAN3 云台。换线测试用 CAN3 接轮组时云台改用 CAN2。
+YAW_CAN ?= $(if $(filter 3,$(WHEEL_CAN)),2,3)
 ifneq ($(words $(YAW_CAN)),1)
   $(error Select exactly one yaw CAN bus)
 endif
@@ -33,8 +32,7 @@ endif
 ifeq ($(YAW_CAN),$(WHEEL_CAN))
   $(error YAW_CAN must differ from WHEEL_CAN)
 endif
-ALT_YAW := $(filter-out $(DEFAULT_YAW_CAN),$(YAW_CAN))
-TARGET = WHU_2027_Heavy_Chassis_CAN$(WHEEL_CAN)$(if $(ALT_YAW),_YAW$(YAW_CAN))
+TARGET = WHU_2027_Heavy_Chassis_CAN$(WHEEL_CAN)_YAW$(YAW_CAN)
 .DEFAULT_GOAL := all
 
 
@@ -71,7 +69,7 @@ BOARD_ROLE := 1
 ifneq ($(BOARD_ROLE),1)
   $(error This project only supports BOARD_ROLE=1)
 endif
-BUILD_DIR := build/can$(WHEEL_CAN)$(if $(ALT_YAW),-yaw$(YAW_CAN))
+BUILD_DIR := build/can$(WHEEL_CAN)-yaw$(YAW_CAN)
 
 #######################################
 # paths
@@ -209,3 +207,4 @@ TEST_SRC := tests/test_wheels.cpp $(filter-out %/wheel_usb.cpp %/bsp_can.cpp,$(C
 test: | $(BUILD_DIR)
 	@$(HOST_CXX) -std=c++14 -O2 -Wall -Wextra -Werror -DWHEEL_CAN=$(WHEEL_CAN) -DYAW_CAN=$(YAW_CAN) -Itests/stubs $(C_INCLUDES) $(TEST_SRC) -o $(BUILD_DIR)/test_wheels.exe
 	$(BUILD_DIR)/test_wheels.exe
+	$(BUILD_DIR)/test_wheels.exe --vt13

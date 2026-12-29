@@ -13,6 +13,7 @@ private:
     bool decode(RadioCommand& command);
     uint8_t bytes_[21]{};
     uint8_t used_ = 0;
+    uint32_t last_byte_ms_ = 0;
 };
 
 } // namespace chassis_app

@@ -46,6 +46,7 @@ void onYaw(FDCAN_HandleTypeDef* bus, const FDCAN_RxHeaderTypeDef* header,
 alignas(32) uint8_t radio_buffer[512];
 uint16_t cursor = 0;
 uint32_t last_poll_ms = 0;
+bool first_poll = true;
 volatile bool uart_error = false;
 Vt13Receiver receiver;
 
@@ -54,6 +55,7 @@ bool startRadio()
     cursor = 0;
     receiver.reset();
     last_poll_ms = HAL_GetTick();
+    first_poll = true;
     SCB_CleanInvalidateDCache_by_Addr(reinterpret_cast<uint32_t*>(radio_buffer), sizeof(radio_buffer));
     return HAL_UART_Receive_DMA(&huart7, radio_buffer, sizeof(radio_buffer)) == HAL_OK;
 }
@@ -69,11 +71,12 @@ void readRadio(ChassisInput& input)
     const uint32_t now = HAL_GetTick();
     const uint16_t end = (sizeof(radio_buffer) - __HAL_DMA_GET_COUNTER(huart7.hdmarx)) % sizeof(radio_buffer);
     if (now - last_poll_ms >= 5U) {
-        // 超过最坏情况下的读取间隔，舍弃可能被覆盖的字节。
+        // DMA 先于调度器启动。首次轮询过晚只丢弃旧数据，运行中超时则撤销使能。
         cursor = end;
         receiver.reset();
-        input.invalidateRadio();
+        if (!first_poll) { input.invalidateRadio(); }
     }
+    first_poll = false;
     last_poll_ms = now;
     if (cursor == end) { return; }
     SCB_InvalidateDCache_by_Addr(reinterpret_cast<uint32_t*>(radio_buffer), sizeof(radio_buffer));

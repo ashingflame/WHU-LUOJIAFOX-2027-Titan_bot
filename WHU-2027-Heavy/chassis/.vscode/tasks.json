@@ -2,19 +2,19 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "MC02 CAN1 六轮测试与编译",
+            "label": "MC02 轮组 CAN1 + 云台 CAN3 测试与编译",
             "type": "process",
             "command": "cmd.exe",
-            "args": ["/d", "/c", "build.cmd", "1", "test"],
+            "args": ["/d", "/c", "build.cmd", "1", "test", "3"],
             "options": { "cwd": "${workspaceFolder}" },
             "problemMatcher": "$gcc",
             "group": { "kind": "build", "isDefault": true }
         },
         {
-            "label": "MC02 轮组 CAN1 + 云台 CAN3 测试与编译",
+            "label": "MC02 轮组 CAN1 + 云台 CAN2 测试与编译",
             "type": "process",
             "command": "cmd.exe",
-            "args": ["/d", "/c", "build.cmd", "1", "test", "3"],
+            "args": ["/d", "/c", "build.cmd", "1", "test", "2"],
             "options": { "cwd": "${workspaceFolder}" },
             "problemMatcher": "$gcc",
             "group": "build"

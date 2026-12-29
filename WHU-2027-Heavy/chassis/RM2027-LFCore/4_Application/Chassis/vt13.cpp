@@ -32,21 +32,28 @@ bool Vt13Receiver::decode(RadioCommand& command)
     const uint8_t keys = b[17];
     if (command.mode == 3 || (b[7] & 0x40)) { return false; } // 非法档或暂停，必须重新解锁
     command.enabled = command.mode != 0;
+    // W+S 或 A+D 运行时抵消，但切档时松开其中一个会突然起步。
+    const bool keysReleased = (keys & 0x0fU) == 0;
     if (command.mode == 2) {
         // S 档键盘，W/S、A/D 反向同时按下时相互抵消。滚轮不触发小陀螺。
         const float speed = (keys & 0x10) ? 1.0f : kKeyboardNormal;
         command.forward = (int(bool(keys & 1)) - int(bool(keys & 2))) * speed;
         command.left = (int(bool(keys & 4)) - int(bool(keys & 8))) * speed;
+        command.neutral = keysReleased;
     } else {
         // N 档使用英雄左杆映射。停机档也保留杆量，用于检查回中。
         command.forward = normalized(axes[2]);
         command.left = normalized(-axes[3]);
+        command.neutral = command.forward == 0 && command.left == 0 && (command.enabled || keysReleased);
     }
     return true;
 }
 
 void Vt13Receiver::feed(uint8_t byte, ChassisInput& input, uint32_t now)
 {
+    // 921600 8N1 的一帧约 0.23 ms。允许跨轮询，禁止断流前的半帧拼成新指令。
+    if (used_ && now - last_byte_ms_ >= 5U) { reset(); }
+    last_byte_ms_ = now;
     if (used_ == 0 && byte != 0xa9) { return; }
     if (used_ == 1 && byte != 0x53) {
         used_ = byte == 0xa9 ? 1 : 0;

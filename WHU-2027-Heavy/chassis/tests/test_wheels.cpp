@@ -107,8 +107,9 @@ static void checkTargets(const char* command, int a, int b, int c, int d, int e,
 
 static void testFollowLink();
 static void testTrajectory();
+static void testRadioStartup();
 
-int main()
+int main(int argc, char** argv)
 {
     Chassis_Init();
     assert(initMask == ((1 << (kWheelCan - 1)) | (1 << (kYawCan - 1))));
@@ -118,8 +119,15 @@ int main()
         const float reduction = i < 4 ? 3591.0f / 187.0f : 268.0f / 17.0f;
         assert(MotorBase::motorAt(i)->reductionRatio() == reduction);
     }
+    now += 15; // UART DMA starts before the scheduler. No command has arrived yet.
     Chassis_Control();
     stopped(State::Idle);
+    assert(!g_wheel_status.follow.armed && !g_wheel_status.follow.active);
+    if (argc > 1) {
+        assert(argc == 2 && std::strcmp(argv[1], "--vt13") == 0);
+        testRadioStartup();
+        return 0;
+    }
     g_wheel_cmd.mode = 0;
     Chassis_Control();
     stopped(State::Stop);
@@ -477,12 +485,13 @@ static void serial(uint8_t byte)
 }
 
 // Independent bit packing and bitwise CRC for the Hero 21-byte VT13 frame.
-static void radio(int mode, int x = 0, int y = 0, int keys = 0, bool bad = false, bool split = false)
+static void radio(int mode, int x = 0, int y = 0, int keys = 0, bool bad = false,
+                  unsigned splitCycles = 0, int wheel = 0)
 {
     uint8_t bytes[21] = {0xa9, 0x53};
     const uint64_t fields = 1024ULL | (1024ULL << 11) | (uint64_t(1024 + x) << 22)
                           | (uint64_t(1024 + y) << 33) | (uint64_t(mode) << 44)
-                          | (1024ULL << 49);
+                          | (uint64_t(1024 + wheel) << 49);
     for (int i = 0; i < 8; ++i) { bytes[2+i] = uint8_t(fields >> (8*i)); }
     bytes[17] = uint8_t(keys);
     bytes[18] = uint8_t(keys >> 8);
@@ -495,7 +504,7 @@ static void radio(int mode, int x = 0, int y = 0, int keys = 0, bool bad = false
     bytes[20] = uint8_t(crc >> 8);
     for (int i = 0; i < 21; ++i) {
         serial(bytes[i]);
-        if (i == 7 && split) { run(); }
+        if (i == 7 && splitCycles) { run(splitCycles); }
     }
 }
 
@@ -517,6 +526,100 @@ static void enableFollow(int mode = 1)
     yawFrame();
     run();
     assert(g_wheel_status.output.active == kAllWheels && g_wheel_status.follow.active);
+}
+
+// Fresh MCU process. Only UART DMA, yaw CAN and motor feedback feed the task.
+// No writes to g_wheel_cmd, no USB commands.
+static void testRadioStartup()
+{
+    const auto& s = g_wheel_status;
+    const auto& f = s.follow;
+    assert(f.rc_frames == 0 && f.rc_errors == 0 && f.yaw_frames == 0);
+    radio(1, 660);
+    run();
+    stopped(State::Idle);
+    radio(0);
+    run();
+    assert(f.armed);
+    radio(1);
+    run();
+    stopped(State::Timeout); // no yaw, including on the first enable
+    yawFrame();
+    run();
+    stopped(State::Timeout);
+    assert(!f.armed && f.rc_frames == 3 && f.yaw_frames == 1);
+    std::puts("PASS VT13 boot: no DAP writes, no arming with a held stick or missing yaw");
+
+    const auto hold = [&](int mode, int x, int y, int keys, int yaw, int wheel = 0) {
+        for (int tick = 0; tick < 1500; ++tick) {
+            if (tick % 5 == 0) {
+                radio(mode, x, y, keys, false, 0, wheel);
+                yawFrame(yaw);
+            }
+            run();
+            assert(f.active && f.armed && s.output.active == kAllWheels);
+            assert(s.output.state == State::Running && f.rc_age_ms < 10 && f.yaw_age_ms < 10);
+            for (int i = 0; i < 6; ++i) {
+                assert(std::abs(int(s.output.target[i])) <= 1000);
+                assert(std::abs(int(sent[i])) <= 3000);
+            }
+        }
+    };
+    const auto targets = [&](int a, int b, int c, int d, int e, int g) {
+        const int wanted[] = {a, b, c, d, e, g};
+        for (int i = 0; i < 6; ++i) {
+            assert(std::abs(s.output.target[i] - wanted[i]) <= 1);
+        }
+    };
+    enableFollow();
+    hold(1, 660, 0, 0, 0);
+    targets(1000, 1000, 1000, 1000, 850, 850);
+    hold(1, -660, 0, 0, 0);
+    targets(-1000, -1000, -1000, -1000, -850, -850);
+    hold(1, 0, -660, 0, 0);
+    targets(1000, -1000, 1000, -1000, 0, 0);
+    hold(1, 0, 660, 0, 0);
+    targets(-1000, 1000, -1000, 1000, 0, 0);
+    hold(1, 660, 0, 0, 500);
+    assert(f.command.vx_mps > 0 && f.command.vy_mps == 0 && f.command.wz_rad_s > 0);
+    assert(s.output.target[4] > s.output.target[5] && s.output.target[0] > s.output.target[1]);
+    radio(1);
+    yawFrame();
+    run(2);
+    assert(f.command.vx_mps == 0 && f.command.wz_rad_s == 0);
+    std::puts("PASS VT13 stick: forward, reverse, left, right, body translation with positive yaw");
+
+    radio(2);
+    run();
+    hold(2, 660, -660, 0x01, 0, 660); // W; S ignores sticks and spin wheel
+    targets(600, 600, 600, 600, 510, 510);
+    hold(2, 0, 0, 0x18, 0, -660); // Shift+D
+    targets(-1000, 1000, -1000, 1000, 0, 0);
+    hold(2, 0, 0, 0x0f, -1500);
+    targets(-1000, 1000, 1000, -1000, -412, 412);
+    assert(!f.rc_errors && !f.yaw_errors && f.rc_frames > 2000);
+    assert(g_wheel_cmd.mode == kRadioFollow && g_wheel_cmd.seq == 0);
+    std::puts("PASS VT13 keyboard: 60%, Shift, opposing keys, wheel ignored, yaw-only rotation");
+
+    now += 6;
+    run();
+    stopped(State::Invalid);
+    assert(f.rc_errors == 1 && !f.armed);
+    enableFollow();
+    const uint32_t before = f.rc_frames;
+    radio(1, 660, 0, 0, false, 4); // stale partial frame, CRC would have been valid
+    run();
+    assert(f.rc_frames == before && f.command.vx_mps == 0);
+    radio(1, 660);
+    yawFrame(0, false);
+    run();
+    stopped(State::Invalid);
+    assert(f.rc_frames == before + 1 && f.yaw_errors == 1);
+    enableFollow();
+    radio(0);
+    run();
+    stopped(State::Stop);
+    std::puts("PASS VT13 hardware path: DMA gap, stale fragments, yaw rejection, reset and stop");
 }
 
 static void testFollowLink()
@@ -587,6 +690,15 @@ static void testFollowLink()
     assert(std::fabs(f.command.vx_mps - 1000 * kMecanumMpsPerRpm) < 0.0001f);
     assert(g_wheel_status.output.target[0] == 1000 && g_wheel_status.output.target[4] == 850);
     std::puts("PASS VT13 full stick and yaw still limited to 1000 RPM");
+    // Switching from the stick to a held key must never launch a new motion.
+    radio(2, 0, 0, 1);
+    yawFrame();
+    run();
+    stopped(State::Stop);
+    assert(!f.armed);
+    radio(2);
+    run();
+    stopped(State::Stop);
     enableFollow(2);
     radio(2, 0, 0, 0x05);
     run();
@@ -621,6 +733,33 @@ static void testFollowLink()
     run();
     stopped(State::Invalid);
     std::puts("PASS VT13 DMA stream, split frame, N sticks, S keyboard, CRC, switch, pause and UART recovery");
+
+    // A non-neutral request must not be hidden by a second frame in the same DMA read.
+    radio(0);
+    run();
+    radio(1, 500);
+    radio(1);
+    yawFrame(1500);
+    run();
+    stopped(State::Stop);
+    assert(!f.armed && !f.active);
+    radio(0, 0, 0, 1);
+    run();
+    assert(!f.armed && !f.rc_neutral);
+    radio(0);
+    run();
+    assert(f.armed && f.rc_neutral);
+    radio(2, 0, 0, 3); // W + S cancel, but the keys are not released
+    yawFrame(900);
+    run();
+    stopped(State::Stop);
+    assert(!f.armed && !f.rc_neutral);
+    enableFollow(2);
+    radio(1, 0, -660);
+    run();
+    stopped(State::Stop);
+    assert(!f.armed);
+    std::puts("PASS VT13 neutral interlock on entry, batched frames and N/S handover");
 
     now = 0xfffffff0u;
     run(); // discard DMA contents after a simulated long scheduling gap

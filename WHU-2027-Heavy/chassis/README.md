@@ -1,10 +1,12 @@
 # WHU 2027 重装 · MC02 六轮底盘
 
-本阶段用 **DAP-LINK + VS Code EmberProbe** 调试六台 M3508 的转速，保留 USB CDC 备用。先看 [EmberProbe 接线、采样和点动步骤](./EmberProbe调试.md)，再看 [底盘源码导读](./底盘源码导读.md)。
+正常控制采用 [VT13 直连与云台跟随](./云台跟随.md)。[EmberProbe](./EmberProbe调试.md) 用于观察状态和独立点动，USB CDC 作为备用调试入口。控制任务和轮速环见 [底盘源码导读](./底盘源码导读.md)。
 
-板端使用 STM32H723、FreeRTOS 和 RM2027-LFCore。上电不使能轮子，未接入遥控器、云台、裁判系统、功率分配和超电任务。所有速度指令的单位都是**电机转子 RPM**。本工程用于架空调试。配置采用机械模型尺寸，安装方向、负载下的有效轮径及 PID 增益仍需实车确认。
+板端使用 STM32H723、FreeRTOS 和 RM2027-LFCore。上电默认在模式 3 等待遥控使能。遥控置 0 档、左杆回中并松开 WASD，确认云台相对角有效后切入 N 档用左杆或 S 档用键盘。两档均跟随云台，回中只停止平移，回 0 档撤销输出。裁判系统、功率分配和超电任务尚未接入。整车跟随和带载参数待实测。
  
-**实车接线已确认，六台 C620 全部接 MC02 的 CAN1（FDCAN1，PD0 接收、PD1 发送）。** EmberProbe 使用 `build/can1/WHU_2027_Heavy_Chassis_CAN1.elf`，同目录有对应的 BIN 和 HEX。
+## 1　接线与构建
+
+六台 C620 接 CAN1（PD0 RX、PD1 TX），VT13 接 UART7（PE7 RX），云台板接 CAN3（PD12 RX、PD13 TX）。EmberProbe 选择 `build/can1-yaw3/WHU_2027_Heavy_Chassis_CAN1_YAW3.elf`，同目录有对应的 BIN 和 HEX。
 
 从本目录打开 PowerShell。脚本会优先使用本机 MSYS2 的 UCRT64 编译器和 GNU Make，不烧录。
 
@@ -12,7 +14,7 @@
 .\build.cmd 1 test
 ```
 
-直接运行 `.\build.cmd` 只构建 CAN1 固件。已配置工具链时也可以执行 `make test` 和 `make board-chassis -j8`。CAN2、CAN3 构建选项留作换线测试，当前版本只启动 CAN1。
+直接运行 `.\build.cmd` 只编译默认固件。已配置工具链时也可以执行 `make test` 和 `make board-chassis -j8`。若将云台板改接 CAN2，显式运行 `.\build.cmd 1 test 2`。
 
 | CAN1 设备 | 电调 ID | 反馈帧 | 电流指令帧 |
 | --- | --- | --- | --- |
@@ -20,7 +22,7 @@
 | 右全向轮 | 5 | `0x205` | `0x1FF` 的第 1 槽 |
 | 左全向轮 | 6 | `0x206` | `0x1FF` 的第 2 槽，后两槽置零 |
 
-CAN1 使用经典 CAN、1 Mbit/s、标准帧、8 字节。两组电流帧由同一个任务发送。英雄旧工程的云台反馈 ID `0x205`、`0x206` 在这里已由中轮占用，后续接云台时要避免与 CAN1 上的轮组冲突。
+CAN1 和 CAN3 均使用经典 CAN、1 Mbit/s、标准帧、8 字节。两组电流帧由同一个任务发送。CAN1 的 `0x205`、`0x206` 为中轮反馈，云台相对角由 CAN3 的 `0x301` 提供。
 
 ## 2　USB 备用调试
 

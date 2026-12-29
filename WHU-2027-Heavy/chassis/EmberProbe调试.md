@@ -4,10 +4,10 @@
 
 ## 1　选对固件和探针
 
-1. 在 VS Code 打开[仓库根目录](../../.vscode/settings.json)或直接打开 [chassis](./.vscode/settings.json) 均可。按 `Ctrl+Shift+B` 跑 PC 测试并编译轮组 CAN1、板间 CAN2 版，板间 CAN3 版在任务列表单独选择。编译任务只生成文件。
+1. 在 VS Code 打开[仓库根目录](../../.vscode/settings.json)或直接打开 [chassis](./.vscode/settings.json) 均可。按 `Ctrl+Shift+B` 跑 PC 测试并编译轮组 CAN1、板间 CAN3 版，板间 CAN2 版在任务列表单独选择。编译任务只生成文件。
 2. 按接口标识连接 SWDIO、SWCLK、GND。MC02 工程将 PA13、PA14 分别配置为 SWDIO、SWCLK。若探针需要 VTref，按其说明接目标参考电压，勿把供电输出接到另一电源输出。
 3. 展开 EmberProbe 的 **MCU 配置**，选择自己的 CMSIS-DAP 探针。调试器脚本用 `interface/cmsis-dap.cfg`，目标脚本用 `target/stm32h7x.cfg`（STM32H723VGT6）。已配置 OpenOCD、SWD 和初始时钟 1000 kHz。
-4. 在侧栏选择板间 [CAN2 版 ELF](./build/can1/WHU_2027_Heavy_Chassis_CAN1.elf) 或 [CAN3 版 ELF](./build/can1-yaw3/WHU_2027_Heavy_Chassis_CAN1_YAW3.elf)。**`build/can3/` 表示轮组接 CAN3，六轮接 CAN1 时不要选它。** 侧栏保存的是各工作区自己的 ELF。切换目录或固件后，下载和独立采样前都要核对侧栏路径。F5 调试使用所选启动项中的 ELF。
+4. 在侧栏选择 [云台 CAN3 版 ELF](./build/can1-yaw3/WHU_2027_Heavy_Chassis_CAN1_YAW3.elf)。仅改接云台 CAN2 时选 [CAN2 备选固件](./build/can1-yaw2/WHU_2027_Heavy_Chassis_CAN1_YAW2.elf)。侧栏按工作区保存路径，旧的 `build/can1/` 文件不会自动切换到新版。下载和独立采样前核对路径。F5 使用所选启动项中的 ELF。
 5. 首次更新用侧栏 **下载**，完成后让程序运行。重新编译后刷新变量列表，确认所选 ELF 与板上固件相同。只看波形或点动时使用 **实时变量 → 开始**，无需按 F5。
 
 | 操作 | 行为 |
@@ -22,7 +22,7 @@
 
 1. 先停止实时采样和调试。查看 EmberProbe 的 OpenOCD 日志。若在识别探针后出现 `CMSIS-DAP command CMD_INFO failed`，说明读取探针自身信息就失败了，先排查 USB、探针占用和探针供电。
 2. 保持电机断电，断开板和探针电源后分开两者，只把探针直连电脑测试。探针能应答后，再断电接回 SWD 并检查目标芯片识别。不要用擦除芯片来处理探针超时。
-3. 下载校验通过并恢复运行后，检查 `g_wheel_status.can=1` 和 `g_wheel_status.follow.yaw_can`。后者应与所选版本一致，默认是 2。
+3. 下载校验通过并恢复运行后，检查 `g_wheel_status.can=1` 和 `g_wheel_status.follow.yaw_can`。后者应与所选版本一致，默认是 3。
 
 ## 2　先读状态
 
@@ -31,6 +31,8 @@
 | 只读观察项，均在 `g_wheel_status` 下 | 正常现象或含义 |
 | --- | --- |
 | `follow.rc_mode`、`follow.rc_age_ms` | VT13 档位和数据年龄，0 停车，1 摇杆，2 键盘 |
+| `follow.rc_frames`、`follow.yaw_frames` | 通过校验的遥控帧数和控制任务接收的相对角样本数，正常接收时持续增加 |
+| `follow.rc_errors`、`follow.yaw_errors` | 两路输入的异常次数，包括解析、DMA 或总线异常。断流另看两路年龄 |
 | `follow.yaw_can`、`follow.yaw_deg`、`follow.yaw_age_ms` | 板间接口、相对角与数据年龄。无有效数据时年龄为 `UINT32_MAX` |
 | `follow.armed`、`follow.active`、`follow.command.wz_rad_s` | 允许使能、正在跟随和角速度请求 |
 | `feedback.online` | 六轮在线为 63（0x3F）。最低位对应 ID 1，第 4 位对应 ID 5，掩码为 16 |

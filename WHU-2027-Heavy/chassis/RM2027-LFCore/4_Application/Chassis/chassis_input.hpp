@@ -30,17 +30,20 @@ struct RadioCommand {
     float forward = 0, left = 0;  // 归一化到 [-1, 1]，已过死区
     int16_t ch2 = 0, ch3 = 0;
     uint8_t mode = 0;
-    bool enabled = false;
+    bool enabled = false, neutral = false;
 };
 
 struct FollowStatus {
     uint8_t yaw_can = kYawCan, rc_mode = 0;
     int16_t ch2 = 0, ch3 = 0;
     uint16_t yaw_sequence = 0;
-    bool armed = false, active = false, rc_enabled = false;
+    bool armed = false, active = false, rc_enabled = false, rc_neutral = false;
     uint32_t rc_age_ms = UINT32_MAX, yaw_age_ms = UINT32_MAX;
     float rc_forward = 0, rc_left = 0, yaw_deg = 0;
     BodyVelocity command{}, measured{};
+    // 累计有效输入和异常事件，含串口恢复和板间总线故障。
+    uint32_t rc_frames = 0, rc_errors = 0;
+    uint32_t yaw_frames = 0, yaw_errors = 0;
 };
 
 // 所有解包和状态变更均在 2 ms 控制任务内进行。
@@ -58,6 +61,7 @@ public:
 private:
     void publish(Request next);
     void publishVelocity(const BodyVelocity& command, uint32_t now, int rpmLimit);
+    void stepRadioFollow(bool stopRequested, uint32_t now);
 #if CHASSIS_ENABLE_TIMED_WHEEL_TESTS
     void stepTimedTest(uint32_t mode, const Request& debug, bool changed, bool disabled, uint32_t now);
     bool trajectory_has_radio_ = false;
@@ -70,7 +74,7 @@ private:
     uint32_t debug_sequence_ = 0;
     uint32_t rc_ms_ = 0, yaw_ms_ = 0;
     bool rc_seen_ = false, yaw_seen_ = false;
-    bool disabled_ = false;
+    bool disabled_ = false, unsafe_entry_ = false;
     State input_fault_ = State::Idle;
 };
 
