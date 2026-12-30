@@ -28,7 +28,7 @@ struct TrajectoryStatus {
 
 struct RadioCommand {
     float forward = 0, left = 0;  // 归一化到 [-1, 1]，已过死区
-    int16_t ch2 = 0, ch3 = 0;
+    int16_t ch0 = 0, ch1 = 0, ch2 = 0, ch3 = 0;
     uint8_t mode = 0;
     bool enabled = false, neutral = false;
 };
@@ -44,6 +44,8 @@ struct FollowStatus {
     // 累计有效输入和异常事件，含串口恢复和板间总线故障。
     uint32_t rc_frames = 0, rc_errors = 0;
     uint32_t yaw_frames = 0, yaw_errors = 0;
+    int16_t ch0 = 0, ch1 = 0; // VT13 右杆，仅供已使能的机构任务使用
+    bool rc_stop = false; // 本批有停车或不安全切档，不能由后续正常帧抵消
 };
 
 // 所有解包和状态变更均在 2 ms 控制任务内进行。
@@ -79,6 +81,6 @@ private:
 };
 
 bool initChassisIo();
-void pollChassisIo(ChassisInput& input);
+bool pollChassisIo(ChassisInput& input);
 
 } // namespace chassis_app

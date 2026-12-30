@@ -32,7 +32,16 @@ endif
 ifeq ($(YAW_CAN),$(WHEEL_CAN))
   $(error YAW_CAN must differ from WHEEL_CAN)
 endif
-TARGET = WHU_2027_Heavy_Chassis_CAN$(WHEEL_CAN)_YAW$(YAW_CAN)
+CAN2_MONITOR_ONLY ?= 0
+ifeq ($(CAN2_MONITOR_ONLY),1)
+  ifneq ($(WHEEL_CAN)-$(YAW_CAN),1-3)
+    $(error CAN2 monitor requires wheel CAN1 and yaw CAN3)
+  endif
+  MONITOR_SUFFIX := _CAN2_MONITOR
+else ifneq ($(CAN2_MONITOR_ONLY),0)
+  $(error CAN2_MONITOR_ONLY must be 0 or 1)
+endif
+TARGET = WHU_2027_Heavy_Chassis_CAN$(WHEEL_CAN)_YAW$(YAW_CAN)$(MONITOR_SUFFIX)
 .DEFAULT_GOAL := all
 
 
@@ -69,7 +78,7 @@ BOARD_ROLE := 1
 ifneq ($(BOARD_ROLE),1)
   $(error This project only supports BOARD_ROLE=1)
 endif
-BUILD_DIR := build/can$(WHEEL_CAN)-yaw$(YAW_CAN)
+BUILD_DIR := build/can$(WHEEL_CAN)-yaw$(YAW_CAN)$(if $(MONITOR_SUFFIX),-can2-monitor)
 
 #######################################
 # paths
@@ -153,15 +162,17 @@ startup_stm32h723xx.s
 
 # macros for gcc
 # AS defines
-AS_DEFS = 
+AS_DEFS =
 
 # C defines
 C_DEFS =  \
 -DUSE_PWR_LDO_SUPPLY \
 -DUSE_HAL_DRIVER \
--DSTM32H723xx 
+-DSTM32H723xx
 
-C_DEFS += -DBOARD_ROLE=$(BOARD_ROLE) -DWHEEL_CAN=$(WHEEL_CAN) -DYAW_CAN=$(YAW_CAN)
+
+CHASSIS_DEFS := -DWHEEL_CAN=$(WHEEL_CAN) -DYAW_CAN=$(YAW_CAN) -DCAN2_MONITOR_ONLY=$(CAN2_MONITOR_ONLY)
+C_DEFS += -DBOARD_ROLE=$(BOARD_ROLE) $(CHASSIS_DEFS)
 
 # AS includes
 AS_INCLUDES =  \
@@ -193,7 +204,7 @@ C_INCLUDES =  \
 -IDrivers/CMSIS/Include \
 -IMiddlewares/ST/ARM/DSP/Inc \
 -IMiddlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS
-
+C_INCLUDES += -I../shared
 
 include Core.mk
 
@@ -205,6 +216,14 @@ HOST_CXX ?= g++
 TEST_SRC := tests/test_wheels.cpp $(filter-out %/wheel_usb.cpp %/bsp_can.cpp,$(CPP_SOURCES)) $(CRC_SRC)
 .PHONY: test
 test: | $(BUILD_DIR)
-	@$(HOST_CXX) -std=c++14 -O2 -Wall -Wextra -Werror -DWHEEL_CAN=$(WHEEL_CAN) -DYAW_CAN=$(YAW_CAN) -Itests/stubs $(C_INCLUDES) $(TEST_SRC) -o $(BUILD_DIR)/test_wheels.exe
+	@$(HOST_CXX) -std=c++14 -O2 -Wall -Wextra -Werror $(CHASSIS_DEFS) -Itests/stubs $(C_INCLUDES) $(TEST_SRC) -o $(BUILD_DIR)/test_wheels.exe
 	$(BUILD_DIR)/test_wheels.exe
 	$(BUILD_DIR)/test_wheels.exe --vt13
+	$(BUILD_DIR)/test_wheels.exe --mechanisms
+ifeq ($(WHEEL_CAN)-$(YAW_CAN)-$(CAN2_MONITOR_ONLY),1-3-0)
+	$(BUILD_DIR)/test_wheels.exe --gimbal
+	$(BUILD_DIR)/test_wheels.exe --mechanisms early-imu
+	$(BUILD_DIR)/test_wheels.exe --mechanisms cancel
+	$(BUILD_DIR)/test_wheels.exe --mechanisms fault
+	$(BUILD_DIR)/test_wheels.exe --mechanisms feeder
+endif

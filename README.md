@@ -1,8 +1,10 @@
 # WHU-2027-Heavy ｜ 2027 赛季重装机器人电控
 
-[底盘工程](./WHU-2027-Heavy/chassis/) · [VT13 与云台跟随](./WHU-2027-Heavy/chassis/云台跟随.md) · [底盘源码导读](./WHU-2027-Heavy/chassis/底盘源码导读.md) · [EmberProbe 调试](./WHU-2027-Heavy/chassis/EmberProbe调试.md) · [研发日志](./WHU-2027-Heavy/研发日志.md)
+[底盘工程](./WHU-2027-Heavy/chassis/) · [云台工程](./WHU-2027-Heavy/gimbal/) · [CAN2 机构与云台 IMU](./WHU-2027-Heavy/chassis/CAN2机构与云台IMU.md) · [VT13 与云台跟随](./WHU-2027-Heavy/chassis/云台跟随.md) · [底盘源码导读](./WHU-2027-Heavy/chassis/底盘源码导读.md) · [EmberProbe 调试](./WHU-2027-Heavy/chassis/EmberProbe调试.md) · [研发日志](./WHU-2027-Heavy/研发日志.md)
 
-本项目使用达妙 MC02（STM32H723VGT6）和 RM2027-LFCore 开发重装机器人电控。当前仓库包含一个可独立编译的固件工程 [chassis](./WHU-2027-Heavy/chassis/)，已实现 VT13 直连底盘、相对 YAW 跟随和六轮速度闭环。VT13 接 UART7，六轮接 CAN1，云台板通过 CAN3 发送相对 YAW。轮组运动已单独验证，VT13 和云台板联合控制待上车验证。
+本项目有两个达妙 MC02（STM32H723VGT6）固件工程。[底盘板](./WHU-2027-Heavy/chassis/) 通过 UART7 接收 VT13，在 CAN1 控制六轮，在 CAN2 管理拨盘、Yaw 和 Pitch。默认版上电后两轴首次同时在线即锁定当前位置，拨盘保持停机。机构电机 ID 待核对，另有 CAN2 只读版。
+
+[云台板](./WHU-2027-Heavy/gimbal/) 基于原始 RM2027-LFTemplate，使用板载 BMI088 和 USB CDC，经 CAN3 向底盘传送姿态与 MiniPC 数据，并接收独立的三路转速命令。云台 CAN1 的三台 M3508 暂定 ID 1～3，方向和限速待定，当前固件禁止电流输出。两板联调尚未实测。六轮跟随所需的车头相对角 `0x301` 仍需独立来源，云台板不会把 IMU 航向当成车头相对角。
 
 ## 1　整体代码框架
 
@@ -15,6 +17,8 @@ WHU-2027-Heavy/
 ├── README.md                 整体架构和开发入口
 ├── 研发日志.md                多人协作与交接说明
 ├── devlog/                   每次改动的记录与模板
+├── gimbal/                   从原始 LFTemplate 复制的 MC02 云台工程
+├── shared/                   两块 MC02 共用的协议头文件
 └── chassis/                  MC02 底盘固件，在此打开 VS Code
     ├── Core/                 MCU 启动后的初始化、外设、中断和任务创建
     ├── Drivers/              STM32 HAL 与 CMSIS
@@ -37,12 +41,14 @@ WHU-2027-Heavy/
 | [3_LuojiaFox](./WHU-2027-Heavy/chassis/RM2027-LFCore/3_LuojiaFox/) | 框架公共定义、板型配置和检测模块 | 保留模板文件，当前底盘没有启动该层的检测任务 |
 | [4_Application](./WHU-2027-Heavy/chassis/RM2027-LFCore/4_Application/) | 组合设备与算法，处理机器人的具体动作 | [Chassis](./WHU-2027-Heavy/chassis/RM2027-LFCore/4_Application/Chassis/) 负责轮组配置、指令选择、运动分解、闭环与故障退出 |
 
-**判断一个模块有没有实际运行，先看源文件清单，再看初始化和任务入口。** [Makefile](./WHU-2027-Heavy/chassis/Makefile) 引入 [Core.mk](./WHU-2027-Heavy/chassis/Core.mk)，后者加载 [RM2027-LFCore.mk](./WHU-2027-Heavy/chassis/RM2027-LFCore/RM2027-LFCore.mk)。当前 LFCore 编译清单包含 CAN、PID、电机基类、大疆电机驱动和 `Chassis/*.cpp`。VT13 解码使用工程的 CRC16。当前固件没有启动本板 IMU、裁判系统、超电和功率分配任务。
+**判断一个模块有没有实际运行，先看源文件清单，再看初始化和任务入口。** [Makefile](./WHU-2027-Heavy/chassis/Makefile) 引入 [Core.mk](./WHU-2027-Heavy/chassis/Core.mk)，后者加载 [RM2027-LFCore.mk](./WHU-2027-Heavy/chassis/RM2027-LFCore/RM2027-LFCore.mk)。当前 LFCore 编译清单包含 CAN、PID、电机基类、大疆电机驱动和 `Chassis/*.cpp`。VT13 解码使用工程的 CRC16。底盘固件没有启动本板 IMU、裁判系统、超电和功率分配任务。
 
-### 1.3　上电后代码如何运行
+云台板使用自己的 [Makefile](./WHU-2027-Heavy/gimbal/Makefile) 和 [LFCore 清单](./WHU-2027-Heavy/gimbal/RM2027-LFCore/RM2027-LFCore.mk)。模板自带的 INS 任务与新增的 [Gimbal 应用](./WHU-2027-Heavy/gimbal/RM2027-LFCore/4_Application/Gimbal/) 通过任务间快照交接姿态。
+
+### 1.3　底盘上电后代码如何运行
 
 1. [main.c](./WHU-2027-Heavy/chassis/Core/Src/main.c) 配置 MPU、缓存、HAL、时钟和 GPIO，调用 `Chassis_Init()`。
-2. [app_chassis.cpp](./WHU-2027-Heavy/chassis/RM2027-LFCore/4_Application/Chassis/app_chassis.cpp) 在 FDCAN1 注册六台 M3508，启动 UART7 DMA 接收 VT13，并在 CAN3 上接收云台板的相对角帧 `0x301`。
+2. [app_chassis.cpp](./WHU-2027-Heavy/chassis/RM2027-LFCore/4_Application/Chassis/app_chassis.cpp) 在 FDCAN1 注册六台 M3508，在 FDCAN2 注册三台机构电机，启动 UART7 DMA 接收 VT13。CAN3 上的 `0x301` 供六轮跟随，`0x02`、`0x04`、`0x302` 供双轴稳定。
 3. [freertos.c](./WHU-2027-Heavy/chassis/Core/Src/freertos.c) 创建两个应用任务，`osKernelStart()` 启动调度。高优先级的 `Control_Task` 每 2 ms 运行一次，`WheelDebug_Task` 初始化 USB 并约每 100 ms 上报一次状态。
 4. CAN 接收中断到达时更新电机反馈。控制任务按自己的周期读取反馈，所以一条点动命令生效期间，速度环会计算多次。
 
@@ -114,11 +120,12 @@ flowchart TD
 
 ## 3　编译、调试与协作
 
-在 Windows 上准备 GNU Make、PC 端 G++ 和 Arm GNU 工具链。在本仓库根目录运行以下命令，脚本会先执行 PC 测试，再构建 CAN1 固件，整个过程不烧录。
+在 Windows 上准备 GNU Make、PC 端 G++ 和 Arm GNU 工具链。在本 README 所在目录运行以下命令，脚本会先执行 PC 测试，再构建对应固件，整个过程不烧录。
 
 ```powershell
-.\WHU-2027-Heavy\chassis\build.cmd 1 test    # 默认轮组 CAN1、云台 CAN3
-.\WHU-2027-Heavy\chassis\build.cmd 1 test 2  # 仅供改接板间 CAN2 时使用
+.\WHU-2027-Heavy\gimbal\build.cmd test       # 云台 MC02，原模板 board-gimbal 目标
+.\WHU-2027-Heavy\chassis\build.cmd 1 test    # 默认轮组 CAN1、机构 CAN2、云台 CAN3
+.\WHU-2027-Heavy\chassis\build.cmd 1 test 2  # 板间 CAN2 备选版，关闭三台机构电机
 ```
 
 在 VS Code 中打开仓库根目录或 `WHU-2027-Heavy/chassis/`，按 `Ctrl+Shift+B` 默认测试并编译轮组 CAN1、云台 CAN3 版。EmberProbe 侧栏按工作区保存 ELF，当前应选 `chassis/build/can1-yaw3/WHU_2027_Heavy_Chassis_CAN1_YAW3.elf`。使用 DAP-LINK 通过 SWD 采样，板载 USB CDC 可作备用。开始前先读 [接线、变量和点动步骤](./WHU-2027-Heavy/chassis/EmberProbe调试.md)。

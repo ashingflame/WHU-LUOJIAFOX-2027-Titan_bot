@@ -1,6 +1,9 @@
 #include "chassis_input.hpp"
 #include "vt13.hpp"
 #include "yaw_link.h"
+#include "imu_receiver.hpp"
+#include "gimbal_link.hpp"
+#include "mechanism_config.hpp"
 #include "dma.h"
 #include "fdcan.h"
 #include "usart.h"
@@ -18,11 +21,15 @@ struct YawSample {
 YawSample yaw{};
 uint32_t last_lost = 0;
 
-void onYaw(FDCAN_HandleTypeDef* bus, const FDCAN_RxHeaderTypeDef* header,
+void onBoardFrame(FDCAN_HandleTypeDef* bus, const FDCAN_RxHeaderTypeDef* header,
            const uint8_t* data, uint8_t length)
 {
-    if (bus != yaw_bus || header->Identifier != HEAVY_YAW_CAN_ID ||
-        header->FDFormat != FDCAN_CLASSIC_CAN) { return; }
+    if (bus != yaw_bus || header->FDFormat != FDCAN_CLASSIC_CAN) { return; }
+    if (header->Identifier != HEAVY_YAW_CAN_ID) {
+        receivePc(header->Identifier, data, length);
+        if (kMechanismsEnabled) { receiveImu(header->Identifier, data, length); }
+        return;
+    }
     int32_t cdeg;
     uint16_t sequence;
     if (!data || length != HEAVY_YAW_DLC || !heavy_yaw_unpack(data, &cdeg, &sequence)) {
@@ -100,12 +107,12 @@ bool initChassisIo()
     if (kYawCan == 2) { MX_FDCAN2_Init(); }
     else { MX_FDCAN3_Init(); }
     yaw_bus = bspFdcanGetHandle(kYawCan);
-    if (!yaw_bus || !bspFdcanAddObserver(onYaw) || !startRadio()) { return false; }
+    if (!yaw_bus || !bspFdcanAddObserver(onBoardFrame) || !startRadio()) { return false; }
     bspFdcanInitBus(yaw_bus);
     return true;
 }
 
-void pollChassisIo(ChassisInput& input)
+bool pollChassisIo(ChassisInput& input)
 {
     readRadio(input);
     YawSample sample;
@@ -125,6 +132,7 @@ void pollChassisIo(ChassisInput& input)
     } else if (sample.pending) {
         input.receiveYaw(sample.cdeg * 0.01f, sample.sequence, sample.ms);
     }
+    return healthy;
 }
 
 } // namespace chassis_app

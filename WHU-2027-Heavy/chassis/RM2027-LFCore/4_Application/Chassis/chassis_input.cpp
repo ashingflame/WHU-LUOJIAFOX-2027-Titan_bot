@@ -14,6 +14,8 @@ void ChassisInput::receiveRadio(const RadioCommand& rc, uint32_t now)
     rc_ms_ = now;
     rc_seen_ = true;
     status_.rc_mode = rc.mode;
+    status_.ch0 = rc.ch0;
+    status_.ch1 = rc.ch1;
     status_.ch2 = rc.ch2;
     status_.ch3 = rc.ch3;
     status_.rc_forward = rc.forward;
@@ -83,7 +85,7 @@ const Request& ChassisInput::select(uint32_t mode, const Request& debug, const F
     const bool changed = debug.sequence != debug_sequence_;
     debug_sequence_ = debug.sequence;
     const bool disabled = disabled_;
-    const bool unsafeEntry = unsafe_entry_;
+    status_.rc_stop = disabled || unsafe_entry_;
     const State fault = input_fault_;
     disabled_ = false;
     unsafe_entry_ = false;
@@ -115,7 +117,7 @@ const Request& ChassisInput::select(uint32_t mode, const Request& debug, const F
     }
 
     if (mode == kRadioFollow) {
-        stepRadioFollow(disabled || unsafeEntry, now);
+        stepRadioFollow(status_.rc_stop, now);
         return current_;
     }
 

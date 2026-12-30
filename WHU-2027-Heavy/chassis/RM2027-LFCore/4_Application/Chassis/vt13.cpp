@@ -27,6 +27,8 @@ bool Vt13Receiver::decode(RadioCommand& command)
         if (value < -700 || value > 700) { return false; }
     }
     command.mode = (b[7] >> 4) & 3;
+    command.ch0 = axes[0];
+    command.ch1 = axes[1];
     command.ch2 = axes[2];
     command.ch3 = axes[3];
     const uint8_t keys = b[17];

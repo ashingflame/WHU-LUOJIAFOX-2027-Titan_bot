@@ -3,6 +3,9 @@
 #include "chassis_follow.hpp"
 #include "usart.h"
 #include "yaw_link.h"
+#include "imu_link.h"
+#include "gimbal_link.hpp"
+#include "mechanism_control.hpp"
 #include "wheel_debug.hpp"
 #include "dvc_dji_motor.hpp"
 #include <cassert>
@@ -16,8 +19,14 @@ using namespace chassis_app;
 static FDCAN_HandleTypeDef ports[] = {{1}, {2}, {3}};
 static auto* expected = &ports[kWheelCan - 1];
 static auto* linkPort = &ports[kYawCan - 1];
-static BspFdcanObserver observer = nullptr;
+static auto* mechanismPort = &ports[kMechanismCan - 1];
+static BspFdcanObserver observers[2]{};
+static unsigned observerCount = 0;
+static BspFdcanStats mechanismStats{};
+static int16_t mechanismSent[8]{};
+static uint32_t mechanismFrames[2]{}, mechanismFail = 0, mechanismSpace = 4;
 static BspFdcanStats linkStats{};
+static heavy_link::Frame boardRequest{};
 static BspFdcanStats stats{};
 static uint32_t now = 0, space = 4, failId = 0;
 static int initMask = 0, frames = 0;
@@ -28,23 +37,50 @@ void MX_FDCAN1_Init() { initMask |= 1; }
 void MX_FDCAN2_Init() { initMask |= 2; }
 void MX_FDCAN3_Init() { initMask |= 4; }
 uint32_t HAL_GetTick() { return now; }
-uint32_t HAL_FDCAN_GetTxFifoFreeLevel(FDCAN_HandleTypeDef*) { return space; }
+uint32_t HAL_FDCAN_GetTxFifoFreeLevel(FDCAN_HandleTypeDef* bus)
+{
+    return kMechanismsEnabled && bus == mechanismPort ? mechanismSpace : space;
+}
 FDCAN_HandleTypeDef* bspFdcanGetHandle(uint8_t index) { return &ports[index - 1]; }
-void bspFdcanInitBus(FDCAN_HandleTypeDef* bus) { assert(bus == expected || bus == linkPort); }
+void bspFdcanInitBus(FDCAN_HandleTypeDef* bus)
+{
+    assert(bus == expected || bus == linkPort || (kMechanismsEnabled && bus == mechanismPort));
+}
 bool bspFdcanAddObserver(BspFdcanObserver callback)
 {
-    assert(!observer);
-    observer = callback;
+    assert(observerCount < 2);
+    observers[observerCount++] = callback;
     return true;
 }
 bool bspFdcanGetStats(FDCAN_HandleTypeDef* bus, BspFdcanStats* out)
 {
+    if (kMechanismsEnabled && bus == mechanismPort) { *out = mechanismStats; return true; }
     assert(bus == expected || bus == linkPort);
     *out = bus == expected ? stats : linkStats;
     return true;
 }
 bool bspFdcanSend(FDCAN_HandleTypeDef* bus, uint32_t id, const uint8_t* bytes, uint8_t len)
 {
+    if (bus == linkPort) {
+        assert(kYawCan == 3 && !kCan2MonitorOnly && id == heavy_link::kMotorRequest && len == 8);
+        boardRequest.id = id;
+        memcpy(boardRequest.bytes, bytes, 8);
+        return !linkStats.bus_off;
+    }
+    if (kMechanismsEnabled && bus == mechanismPort) {
+        assert(len == 8 && (id == 0x200 || id == 0x1ff));
+        if (!mechanismSpace || id == mechanismFail) {
+            ++mechanismStats.tx_failed;
+            mechanismFail = 0;
+            return false;
+        }
+        const int group = id == 0x200 ? 0 : 1;
+        ++mechanismFrames[group];
+        for (int i = 0; i < 4; ++i) {
+            mechanismSent[4 * group + i] = int16_t((bytes[2*i] << 8) | bytes[2*i+1]);
+        }
+        return true;
+    }
     assert(bus == expected && len == 8);
     assert(id == 0x1FFu || id == 0x200u);
     ++frames;
@@ -108,13 +144,17 @@ static void checkTargets(const char* command, int a, int b, int c, int d, int e,
 static void testFollowLink();
 static void testTrajectory();
 static void testRadioStartup();
+static void testGimbalLink();
+static void testMechanisms(const char* scenario);
 
 int main(int argc, char** argv)
 {
     Chassis_Init();
-    assert(initMask == ((1 << (kWheelCan - 1)) | (1 << (kYawCan - 1))));
-    assert(linkPort != expected && observer && g_wheel_cmd.mode == kRadioFollow);
-    assert(MotorBase::motorCount() == 6);
+    assert(initMask == ((1 << (kWheelCan - 1)) | (1 << (kYawCan - 1))
+                       | (kMechanismsEnabled ? 1 << (kMechanismCan - 1) : 0)));
+    assert(linkPort != expected && observerCount == (kMechanismsEnabled ? 2 : 1));
+    assert(g_wheel_cmd.mode == kRadioFollow);
+    assert(MotorBase::motorCount() == (kMechanismsEnabled ? 9 : 6));
     for (uint8_t i = 0; i < kWheelCount; ++i) {
         const float reduction = i < 4 ? 3591.0f / 187.0f : 268.0f / 17.0f;
         assert(MotorBase::motorAt(i)->reductionRatio() == reduction);
@@ -123,7 +163,19 @@ int main(int argc, char** argv)
     Chassis_Control();
     stopped(State::Idle);
     assert(!g_wheel_status.follow.armed && !g_wheel_status.follow.active);
+    if (kYawCan == 3 && !kCan2MonitorOnly) {
+        assert(boardRequest.id == heavy_link::kMotorRequest && boardRequest.bytes[0] == 0xb0);
+        for (unsigned i = 2; i < 8; ++i) { assert(boardRequest.bytes[i] == 0); }
+    }
     if (argc > 1) {
+        if (std::strcmp(argv[1], "--gimbal") == 0) {
+            testGimbalLink();
+            return 0;
+        }
+        if (std::strcmp(argv[1], "--mechanisms") == 0) {
+            testMechanisms(argc > 2 ? argv[2] : "");
+            return 0;
+        }
         assert(argc == 2 && std::strcmp(argv[1], "--vt13") == 0);
         testRadioStartup();
         return 0;
@@ -455,7 +507,7 @@ static void linkFrame(uint32_t id, const uint8_t* payload, uint8_t len = 8,
 {
     FDCAN_RxHeaderTypeDef hdr{id, format};
     bspFdcanRxHandler(port, id, payload, len);
-    observer(port, &hdr, payload, len);
+    for (unsigned i = 0; i < observerCount; ++i) { observers[i](port, &hdr, payload, len); }
 }
 
 static DMA_HandleTypeDef dma{};
@@ -486,10 +538,10 @@ static void serial(uint8_t byte)
 
 // Independent bit packing and bitwise CRC for the Hero 21-byte VT13 frame.
 static void radio(int mode, int x = 0, int y = 0, int keys = 0, bool bad = false,
-                  unsigned splitCycles = 0, int wheel = 0)
+                  unsigned splitCycles = 0, int wheel = 0, int ch0 = 0, int ch1 = 0)
 {
     uint8_t bytes[21] = {0xa9, 0x53};
-    const uint64_t fields = 1024ULL | (1024ULL << 11) | (uint64_t(1024 + x) << 22)
+    const uint64_t fields = uint64_t(1024 + ch0) | (uint64_t(1024 + ch1) << 11) | (uint64_t(1024 + x) << 22)
                           | (uint64_t(1024 + y) << 33) | (uint64_t(mode) << 44)
                           | (uint64_t(1024 + wheel) << 49);
     for (int i = 0; i < 8; ++i) { bytes[2+i] = uint8_t(fields >> (8*i)); }
@@ -528,8 +580,440 @@ static void enableFollow(int mode = 1)
     assert(g_wheel_status.output.active == kAllWheels && g_wheel_status.follow.active);
 }
 
+static void testGimbalLink()
+{
+    using namespace heavy_link;
+    uint8_t data[24]{}, end[8]{kPcOnline, 3, 24};
+    heavy_write_f32le(data, 1.25f);
+    heavy_write_f32le(data+12, -0.25f);
+    put16(end+6, pcChecksum(data, end));
+    for (int i = 0; i < 3; ++i) { linkFrame(kPcData+i, data+8*i); }
+    linkFrame(kPcEnd, end);
+    run();
+    const auto& pc = g_gimbal_link.pc;
+    assert(pc.valid && pc.data.mode == 3 && pc.sequence == 24);
+    assert(pc.data.yaw == 1.25f && pc.data.pitch == -0.25f);
+    assert(!g_wheel_status.follow.active && !g_wheel_status.follow.yaw_frames);
+    const MotorRequest request{{10,20,30},true};
+    requestGimbalWheels(request);
+    run(5);
+    assert(boardRequest.bytes[0] == 0xb0);
+    enableFollow();
+    requestGimbalWheels(request);
+    run(5);
+    assert(boardRequest.bytes[0] == 0xb1 && get16(boardRequest.bytes+2) == 10 &&
+           get16(boardRequest.bytes+4) == 20 && get16(boardRequest.bytes+6) == 30);
+    radio(0);
+    run();
+    assert(boardRequest.bytes[0] == 0xb0);
+    run(51);
+    assert(!pc.valid && pc.data.mode == 0 && !g_gimbal_link.last_request.enable);
+    std::puts("PASS CAN3 PC telemetry isolation, independent speed request and radio stop");
+}
+
 // Fresh MCU process. Only UART DMA, yaw CAN and motor feedback feed the task.
 // No writes to g_wheel_cmd, no USB commands.
+static void testMechanisms(const char* scenario)
+{
+    const auto& s = g_mechanism_status;
+    auto& cmd = g_mechanism_cmd;
+    if (!kMechanismsEnabled) {
+        cmd.gimbal_enable = cmd.feeder_seq = 1;
+        run(10);
+        assert(s.can == 0 && !mechanismFrames[0] && !mechanismFrames[1]);
+        std::puts("PASS occupied CAN2: no mechanism registration, transmission or remapping");
+        return;
+    }
+    assert(s.can == 2 && mechanismPort != expected && mechanismPort != linkPort);
+    const auto motor = [](unsigned id, int encoder, int rpm = 0, int temp = 30, int error = 0) {
+        const uint8_t data[] = {uint8_t(encoder >> 8), uint8_t(encoder), uint8_t(uint16_t(rpm) >> 8),
+                                uint8_t(rpm), 0, 123, uint8_t(temp), uint8_t(error)};
+        linkFrame(id, data, 8, mechanismPort);
+    };
+    const unsigned fId = 0x200 + kFeeder.id, yId = 0x204 + kYawMotor.id, pId = 0x204 + kPitchMotor.id;
+    const int f = kFeeder.id - 1, y = 3 + kYawMotor.id, p = 3 + kPitchMotor.id;
+    const auto step = [&](int yaw = 8190, int pitch = 80, int feeder = 8190) {
+        if (yaw >= 0) { motor(yId, yaw); }
+        if (pitch >= 0) { motor(pId, pitch); }
+        if (feeder >= 0) { motor(fId, feeder); }
+        run();
+        for (int i = 0; i < 8; ++i) {
+            if (i != f && i != y && i != p) { assert(mechanismSent[i] == 0); }
+            assert(std::abs(int(mechanismSent[i])) <= 1000);
+        }
+    };
+    const auto imu = [](float yaw, float pitch, float rateY = 0, float rateP = 0) {
+        uint8_t angle[8], rate[8], pit[8];
+        heavy_imu_pack(angle, rate, pit, yaw, rateY, pitch, rateP);
+        linkFrame(HEAVY_YAW_ANGLE_ID, angle);
+        linkFrame(HEAVY_YAW_RATE_ID, rate);
+        linkFrame(HEAVY_PITCH_IMU_ID, pit);
+    };
+    if (kCan2MonitorOnly) {
+        step();
+        assert(!cmd.gimbal_enable && !s.boot_hold_pending && s.feedback.pitch.online);
+        cmd.gimbal_enable = cmd.feeder_seq = 1;
+        cmd.feeder_cdeg = 100;
+        imu(45, 10);
+        step(1, 70);
+        assert(s.imu.valid && g_mechanism_scan[pId - 0x201].encoder == 70);
+        assert(s.mode == GimbalMode::Off && !mechanismFrames[0] && !mechanismFrames[1]);
+        std::puts("PASS CAN2 monitor: scan enabled, no group frames even with command writes");
+        return;
+    }
+    assert(s.boot_hold_pending && !cmd.feeder_seq && cmd.gimbal_enable == 1);
+    if (std::strcmp(scenario, "feeder") == 0) {
+        // Drive the production CAN decoder with an independent, multi-turn encoder trace.
+        // M3508 P19: half an output turn = round(8192 * 3591 / 187 / 2) ticks.
+        constexpr int halfTurn = 78656;
+        int counts = 8170;
+        auto sample = [&](int delta = 0, int rpm = 0) {
+            counts += delta;
+            motor(fId, counts & 8191, rpm);
+            step(-1, -1, -1);
+            assert(std::fabs(s.feeder_target_rpm) <= 200 && std::abs(int(mechanismSent[f])) <= 1000);
+        };
+        sample();
+        assert(cmd.feeder_cdeg == 18000 && cmd.feeder_seq == 0 && !mechanismFrames[0]);
+        cmd.feeder_seq = 1;
+        sample();
+        assert(s.feeder_state == State::Running && s.feeder_target_deg == 180 && mechanismSent[f] > 0);
+        assert(s.feeder_pid.position.kp == 8 && s.feeder_pid.position.ki == 0 && s.feeder_pid.position.kd == 4);
+        assert(s.feeder_pid.speed.kp == 25 && s.feeder_pid.speed.ki == 0 && s.feeder_pid.speed.kd == 3);
+        g_feeder_pid.position.kp = 6;
+        g_feeder_pid.speed.kp = 20;
+        cmd.feeder_cdeg = -18000;
+        for (int direction : {1, -1}) {
+            if (direction < 0) {
+                cmd.feeder_seq = 0;
+                sample();
+                cmd.feeder_seq = 1;
+                sample();
+                assert(std::fabs(s.feeder_target_deg) < 0.02f && mechanismSent[f] < 0);
+                assert(s.feeder_pid.position.kp == 6 && s.feeder_pid.speed.kp == 20);
+            }
+            // 48 counts per 2 ms corresponds to about 176 rotor RPM, including nine full wraps.
+            for (int left = halfTurn; left > 0; left -= 48) {
+                sample(direction * (left > 48 ? 48 : left), direction * 176);
+                assert(s.feeder_state == State::Running && !s.feeder_done);
+            }
+            assert(s.feeder_elapsed_ms > 3000 && std::fabs(s.feeder_error_deg) < 0.02f);
+            assert(std::fabs((s.feedback.feeder.travel_deg - s.feeder_start_deg) / 4 - direction * 45) < 0.01f);
+            if (direction > 0) { assert(s.feeder_pid.position.kp == 8 && s.feeder_pid.speed.kp == 25); }
+            for (unsigned i = 0; i < kFeederSettleMs / kPeriodMs; ++i) { sample(); }
+            assert(s.feeder_done && s.feeder_state == State::Stop && !mechanismSent[f]);
+            const auto framesAtStop = mechanismFrames[0];
+            sample();
+            assert(s.feeder_done && mechanismFrames[0] == framesAtStop);
+        }
+        std::puts("PASS feeder: +/-180 output deg = +/-45 disc deg, multi-wrap, settle and no replay");
+        std::puts("PASS Hero PID baseline and staged EmberProbe changes applied on next step only");
+
+        const auto submit = [&](int32_t cdeg) {
+            cmd.feeder_seq = 0;
+            sample();
+            cmd.feeder_cdeg = cdeg;
+            cmd.feeder_seq = 1;
+            sample();
+        };
+        for (int32_t invalid : {0, -18001, 18001, INT32_MIN}) {
+            submit(invalid);
+            assert(s.feeder_state == State::Invalid && !mechanismSent[f]);
+        }
+        for (float invalid : {NAN, INFINITY, -1.0f, 1.01f}) {
+            g_feeder_pid.speed.ki = invalid;
+            submit(18000);
+            assert(s.feeder_state == State::Invalid && !mechanismSent[f]);
+        }
+        g_feeder_pid.speed.ki = 0;
+        submit(18000);
+        for (unsigned i = 0; i < kFeederProgressMs / kPeriodMs; ++i) { sample(); }
+        assert(s.feeder_state == State::MotorFault && !s.feeder_done && !mechanismSent[f]);
+        sample();
+        assert(s.feeder_state == State::MotorFault);
+        submit(18000);
+        for (unsigned i = 0; i < kFeederTimeoutMs / kPeriodMs; ++i) { sample(4, 15); }
+        assert(s.feeder_state == State::Timeout && !s.feeder_done && !mechanismSent[f]);
+        submit(18000);
+        for (int i = 0; i < 6; ++i) { step(-1, -1, -1); }
+        assert(s.feeder_state == State::Offline && !mechanismSent[f]);
+        sample();
+        assert(s.feeder_state == State::Offline);
+        submit(18000);
+        receive("STOP\n");
+        sample();
+        assert(s.feeder_state == State::Stop && !s.feeder_done && !mechanismSent[f]);
+        std::puts("PASS feeder: command/PID validation, stall, hard timeout, feedback loss and USB STOP");
+        return;
+    }
+    if (std::strcmp(scenario, "early-imu") == 0) {
+        // Pitch arrives late. Use the simultaneous pair, not Yaw's first sample.
+        for (unsigned i = 0; i < 60; ++i) {
+            imu(-30, 5);
+            step(510, -1, -1);
+            assert(s.imu.valid && s.boot_hold_pending && !mechanismFrames[0] && !mechanismFrames[1]);
+            assert(s.mode == GimbalMode::Off);
+        }
+        // Neither an old full group nor a pre-lock partial group can take over.
+        uint8_t angle[8], rate[8], pitch[8];
+        heavy_imu_pack(angle, rate, pitch, 75, 0, -5, 0);
+        linkFrame(HEAVY_YAW_ANGLE_ID, angle);
+        linkFrame(HEAVY_YAW_RATE_ID, rate);
+        step(530, 80, -1);
+        assert(s.mode == GimbalMode::EncoderHold && !s.imu.valid && !s.boot_hold_pending);
+        const float held = s.yaw.target_deg;
+        assert(held == s.feedback.yaw.travel_deg && held > 0.85f && !mechanismSent[y]);
+        linkFrame(HEAVY_PITCH_IMU_ID, pitch);
+        step(533, 79, -1);
+        assert(s.mode == GimbalMode::EncoderHold && held == s.yaw.target_deg);
+        assert(mechanismSent[y] < 0 && mechanismSent[p] > 0);
+        // Let the orphan pitch frame expire before a new complete sample.
+        for (unsigned i = 0; i <= kImuPairMs / kPeriodMs; ++i) { step(533, 79, -1); }
+        imu(-110, 15);
+        step(533, 79, -1);
+        assert(s.mode == GimbalMode::Imu && s.yaw.target_deg == -110 && s.pitch.target_deg == 15);
+        assert(!mechanismSent[y] && !mechanismSent[p] && !mechanismFrames[0]);
+        std::puts("PASS staggered GM6020 boot: capture both positions, wait for fresh IMU, no feeder");
+        return;
+    }
+    if (std::strcmp(scenario, "cancel") == 0) {
+        step(-1, 80, -1);
+        receive("STOP\n");
+        step();
+        step();
+        assert(!s.boot_hold_pending);
+        assert(!mechanismFrames[0] && !mechanismFrames[1] && s.mode == GimbalMode::Off);
+        cmd.gimbal_enable = 0;
+        step();
+        cmd.gimbal_enable = 1;
+        step();
+        assert(s.mode == GimbalMode::EncoderHold);
+        radio(0);
+        step();
+        assert(s.mode == GimbalMode::Off && !mechanismSent[y] && !mechanismSent[p]);
+        std::puts("PASS STOP cancels pending boot hold, only explicit rearm can restart");
+        return;
+    }
+    if (std::strcmp(scenario, "fault") == 0) {
+        motor(yId, 123, 0, kStopTemperatureC);
+        step(-1, 80, -1);
+        assert(s.gimbal_state == State::MotorFault && !s.boot_hold_pending);
+        imu(10, 20);
+        step();
+        assert(s.mode == GimbalMode::Off && !mechanismFrames[1]);
+        assert(!mechanismFrames[0] && cmd.feeder_seq == 0);
+        std::puts("PASS startup motor fault cancels automatic lock even after feedback recovers");
+        return;
+    }
+    const unsigned unusedId = (yId != 0x205 && pId != 0x205) ? 0x205 :
+                              (yId != 0x206 && pId != 0x206) ? 0x206 : 0x207;
+    motor(unusedId, 512);
+    motor(pId, 8192);
+    run();
+    assert(!s.feedback.pitch.online && g_mechanism_scan[unusedId - 0x201].encoder == 512);
+    assert(!s.feedback.yaw.online && g_wheel_status.feedback.online == 0x3f);
+    assert(!mechanismFrames[0] && !mechanismFrames[1] && s.mode == GimbalMode::Off);
+    step();
+    assert(s.feedback.feeder.online && s.feedback.yaw.online && s.feedback.pitch.online);
+    assert(s.feedback.yaw.encoder == 8190 && s.feedback.pitch.encoder == 80);
+    assert(s.feedback.feeder.current_raw == 123 && g_mechanism_scan[yId - 0x201].frames == 1);
+    assert(!mechanismFrames[0] && mechanismFrames[1] == 1 && !cmd.feeder_seq);
+    assert(!mechanismSent[y] && !mechanismSent[p] && cmd.gimbal_enable == 1);
+    std::puts("PASS CAN2 scan and nine motors: separate CAN1 feedback, wait for valid encoders");
+
+    assert(s.mode == GimbalMode::EncoderHold && s.yaw.target_deg == 0 && s.pitch.target_deg == 0);
+    step(2, 76);
+    assert(s.feedback.yaw.travel_deg > 0.17f && s.feedback.yaw.travel_deg < 0.18f);
+    assert(mechanismSent[y] < 0 && mechanismSent[p] > 0 && mechanismFrames[1] == 2);
+    step(3, 75);
+    assert(s.yaw.target_deg == 0 && s.pitch.target_deg == 0 && !mechanismFrames[0]);
+    std::puts("PASS startup without IMU: both encoders held, wrap handled, single 0x1ff per tick");
+
+    const uint8_t angle[] = {11,22,33,44,0,0,0x34,0x43}; // 180 deg in the second float
+    const uint8_t rate[] = {0,0,0,0,5,6,7,8};
+    const uint8_t pit[] = {0,0,0x20,0xc1,0,0,0,0}; // -10 deg
+    linkFrame(0x02, angle);
+    linkFrame(0x04, rate);
+    linkFrame(0x302, pit, 8, mechanismPort);
+    linkFrame(0x302, pit, 8, linkPort, 1);
+    step();
+    assert(!s.imu.valid);
+    linkFrame(0x302, pit);
+    step();
+    assert(s.imu.valid && s.imu.yaw_deg == 180 && s.imu.pitch_deg == -10);
+    assert(s.mode == GimbalMode::Imu && s.yaw.error_deg == 0 && s.pitch.error_deg == 0);
+    assert(g_wheel_status.follow.yaw_age_ms == UINT32_MAX);
+    imu(-179.9f, -10.1f);
+    step();
+    assert(s.yaw.error_deg < 0 && s.yaw.error_deg > -0.11f && s.pitch.error_deg > 0);
+    assert(mechanismSent[y] < 0 && mechanismSent[p] > 0);
+    imu(180, -10, 0.1f, -0.1f);
+    step();
+    assert(mechanismSent[y] < 0 && mechanismSent[p] > 0);
+    std::puts("PASS Hero 0x02/04 + pitch 0x302: little endian, IMU gyro damping and shortest yaw");
+
+    for (unsigned ms = 2; ms < kImuTimeoutMs; ms += 2) {
+        linkFrame(0x02, angle);
+        step();
+        assert(s.mode == GimbalMode::Imu);
+    }
+    step(8, 70);
+    assert(s.mode == GimbalMode::EncoderHold && s.imu.age_ms == kImuTimeoutMs);
+    const float lockYaw = s.yaw.target_deg, lockPitch = s.pitch.target_deg;
+    assert(lockYaw > 0 && lockPitch < 0 && !mechanismSent[y] && !mechanismSent[p]);
+    step(10, 69);
+    assert(s.yaw.target_deg == lockYaw && s.pitch.target_deg == lockPitch);
+    assert(mechanismSent[y] < 0 && mechanismSent[p] > 0);
+    imu(767.0f, 25);
+    step();
+    assert(s.mode == GimbalMode::Imu && !mechanismSent[y] && !mechanismSent[p]);
+    imu(NAN, 25);
+    step();
+    assert(s.mode == GimbalMode::EncoderHold && s.imu.errors);
+    linkFrame(0x02, angle);
+    for (unsigned i = 0; i < 6; ++i) { step(); }
+    linkFrame(0x04, rate);
+    linkFrame(0x302, pit);
+    step();
+    assert(!s.imu.valid);
+    imu(0, 0);
+    step();
+    linkStats.bus_off = true;
+    step();
+    assert(s.mode == GimbalMode::EncoderHold);
+    linkStats.bus_off = false;
+    step();
+    assert(s.mode == GimbalMode::EncoderHold);
+    std::puts("PASS stale or incomplete IMU, NaN, CAN3 outage: fixed lock and bumpless angle recovery");
+
+    cmd.feeder_cdeg = 100;
+    cmd.feeder_seq = 1;
+    step();
+    assert(s.feeder_state == State::Running && s.feeder_target_rpm > 0 && mechanismSent[f] > 0);
+    assert(s.feeder_target_deg == 1.0f);
+    cmd.feeder_cdeg = -100;
+    step(8190,80,435);
+    assert(s.feeder_target_deg == 1.0f && std::fabs(s.feeder_target_rpm) < 50);
+    motor(fId, 435, 120);
+    step(8190,80,-1);
+    assert(mechanismSent[f] < 0 && s.mode == GimbalMode::EncoderHold);
+    for (unsigned ms = kPeriodMs; ms < kFeederSettleMs; ms += kPeriodMs) { step(8190,80,435); }
+    assert(s.feeder_state == State::Running);
+    step(8190,80,435);
+    assert(s.feeder_state == State::Stop && s.feeder_done && mechanismSent[f] == 0);
+    step();
+    assert(s.feeder_state == State::Stop && s.feeder_done);
+    cmd.feeder_seq = 0;
+    step();
+    cmd.feeder_cdeg = INT32_MIN;
+    cmd.feeder_seq = 1;
+    step();
+    assert(s.feeder_state == State::Invalid && !mechanismSent[f]);
+    std::puts("PASS M3508 relative angle -> rotor RPM -> current, feedback, settling and no replay");
+
+    for (unsigned i = 0; i < 6; ++i) { step(-1); }
+    assert(s.gimbal_state == State::Offline && !mechanismSent[y] && !mechanismSent[p]);
+    step();
+    assert(s.mode == GimbalMode::Off);
+    cmd.gimbal_enable = cmd.feeder_seq = 0;
+    step();
+    cmd.gimbal_enable = 1;
+    cmd.feeder_cdeg = -100;
+    cmd.feeder_seq = 1;
+    step();
+    assert(mechanismSent[f] < 0);
+    motor(fId, 8190, 0, 30, 4);
+    step(8190,80,-1);
+    assert(s.feeder_state == State::MotorFault && s.mode == GimbalMode::EncoderHold);
+    motor(pId, 80, 0, 70);
+    step(8190,-1);
+    assert(s.gimbal_state == State::MotorFault);
+    cmd.gimbal_enable = 0;
+    step();
+    cmd.gimbal_enable = 1;
+    step();
+    step(150);
+    assert(s.gimbal_state == State::MotorFault && !mechanismSent[y] && !mechanismSent[p]);
+    std::puts("PASS feedback timeout, overheat, C620 error and travel limit require explicit reset");
+
+    cmd.gimbal_enable = cmd.feeder_seq = 0;
+    step();
+    cmd.gimbal_enable = cmd.feeder_seq = 1;
+    step();
+    mechanismFail = 0x1ff;
+    step(4,78);
+    assert(s.gimbal_state == State::CanFault && s.feeder_state == State::CanFault);
+    for (const auto raw : mechanismSent) { assert(!raw); }
+    cmd.gimbal_enable = cmd.feeder_seq = 0;
+    step();
+    cmd.gimbal_enable = 1;
+    step();
+    mechanismSpace = 0;
+    step(2);
+    assert(s.stop_pending && s.mode == GimbalMode::Off);
+    mechanismSpace = 4;
+    step();
+    assert(!s.stop_pending && !mechanismSent[y] && !mechanismSent[p]);
+    cmd.gimbal_enable = 0;
+    step();
+    cmd.gimbal_enable = 1;
+    step();
+    mechanismStats.bus_off = true;
+    step();
+    assert(s.gimbal_state == State::CanFault && s.mode == GimbalMode::Off);
+    mechanismStats.bus_off = false;
+    step();
+    assert(s.mode == GimbalMode::Off);
+    std::puts("PASS CAN2 TX faults, partial group failure, zero retry and bus-off latch");
+
+    cmd.gimbal_enable = 0;
+    enableFollow();
+    step();
+    cmd.gimbal_enable = 1;
+    imu(0,0);
+    radio(1,0,0,0,false,0,0,500,-500);
+    step();
+    assert(!s.stick_ready && !s.yaw.voltage && !s.pitch.voltage);
+    radio(1);
+    step();
+    assert(s.stick_ready);
+    radio(1,0,0,0,false,0,0,500,-500);
+    step();
+    assert(s.yaw.voltage < 0 && s.pitch.voltage > 0 && g_wheel_status.follow.active);
+    assert(g_wheel_status.follow.command.wz_rad_s == 0);
+    radio(0);
+    radio(1); // Even a subsequent valid frame in the same DMA batch must not override STOP.
+    step();
+    assert(g_wheel_status.follow.rc_stop);
+    assert(s.mode == GimbalMode::Off && !mechanismSent[y] && !mechanismSent[p]);
+    cmd.gimbal_enable = 0;
+    enableFollow();
+    step();
+    cmd.gimbal_enable = 1;
+    step();
+    receive("STOP\n");
+    step();
+    assert(s.mode == GimbalMode::Off);
+    std::puts("PASS VT13 centered right stick interlock, independent relative yaw, RC and USB stop");
+
+    cmd.gimbal_enable = 0;
+    enableFollow();
+    step();
+    cmd.gimbal_enable = 1;
+    imu(10,10);
+    step();
+    assert(s.mode == GimbalMode::Imu);
+    for (unsigned i = 0; i < kRcTimeoutMs / kPeriodMs; ++i) {
+        yawFrame();
+        step();
+    }
+    assert(s.mode == GimbalMode::Off && !mechanismSent[y] && !mechanismSent[p]);
+    imu(10,10);
+    step();
+    assert(s.mode == GimbalMode::Off);
+    std::puts("PASS VT13 loss overrides local hold, no implicit restart on CAN3 recovery");
+}
+
 static void testRadioStartup()
 {
     const auto& s = g_wheel_status;

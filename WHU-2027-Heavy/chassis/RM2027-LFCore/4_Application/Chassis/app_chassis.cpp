@@ -1,5 +1,7 @@
 #include "app_chassis.h"
 #include "chassis_bus.hpp"
+#include "mechanism_control.hpp"
+#include "gimbal_link.hpp"
 #include "wheel_debug.hpp"
 #include "fdcan.h"
 #include "FreeRTOS.h"
@@ -16,6 +18,7 @@ WheelBus wheels;
 WheelController controller;
 DebugInput input;
 ChassisInput drive;
+MechanismControl mechanisms;
 FDCAN_HandleTypeDef* bus = nullptr;
 
 // 英雄的纵横向一阶滤波移到直连 VT13 的底盘板。回中后由轮速斜坡减速。
@@ -132,7 +135,7 @@ void Chassis_Init(void)
     case 3: MX_FDCAN3_Init(); break;
     }
     bus = bspFdcanGetHandle(kWheelCan);
-    if (!bus || !wheels.init(bus) || !initChassisIo()) {
+    if (!bus || !wheels.init(bus) || !initChassisIo() || !mechanisms.init()) {
         Error_Handler();
         return;
     }
@@ -151,7 +154,7 @@ void WheelDebug_Disconnect(void)
 
 void Chassis_Control(void)
 {
-    pollChassisIo(drive);
+    const bool linkHealthy = pollChassisIo(drive);
     const Feedback fb = wheels.feedback();
     Request debug;
     uint32_t mode;
@@ -171,6 +174,10 @@ void Chassis_Control(void)
     }
     const uint32_t sequence = request.sequence;
     drive.onOutput(controller.output().state);
+    mechanisms.update(drive.status(), linkHealthy, mode == kRadioFollow, debug.sequence);
+    const auto& radio = drive.status();
+    serviceGimbalLink(linkHealthy, mode == kRadioFollow && radio.armed &&
+                      radio.rc_enabled && !radio.rc_stop && controller.output().state != State::CanFault);
     // USB 任务优先级较低，读状态时进入临界区，SWD 可直接观察同名变量。
     g_wheel_status = {now, sequence, kWheelCan, fb, controller.output(),
                       stats.rx_lost, stats.tx_failed, stats.bus_off, drive.status(), drive.trajectory()};

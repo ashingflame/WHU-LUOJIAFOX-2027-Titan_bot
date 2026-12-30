@@ -2,6 +2,8 @@
 
 只需 DAP-LINK 连接电脑和 MC02 的 SWD 口。调试时板载 USB 数据线可以不接。六台 C620 仍接 CAN1，供电按底盘原接线。上电默认是 VT13 跟随待机（模式 3）。调试前遥控置 0 档，核对[板间 CAN 与接线](./云台跟随.md)。**固定底盘，六轮全部架空，准备好独立断电手段。** 烧录、复位、附加和断点调试前先断开电机动力电源。
 
+CAN2 机构联调见 [拨弹盘、Yaw 和 Pitch](./CAN2机构与云台IMU.md)。**默认版上电自动锁定两轴**，复位也会重新触发。核对电机 ID 用 [CAN2 只读版](./build/can1-yaw3-can2-monitor/WHU_2027_Heavy_Chassis_CAN1_YAW3_CAN2_MONITOR.elf)。`g_mechanism_scan` 按反馈 ID 记录，`g_mechanism_status` 按暂定轴名记录。只读限制只覆盖 CAN2，六轮控制仍有效。附加与烧录前断开电机动力并支撑好俯仰轴。
+
 ## 1　选对固件和探针
 
 1. 在 VS Code 打开[仓库根目录](../../.vscode/settings.json)或直接打开 [chassis](./.vscode/settings.json) 均可。按 `Ctrl+Shift+B` 跑 PC 测试并编译轮组 CAN1、板间 CAN3 版，板间 CAN2 版在任务列表单独选择。编译任务只生成文件。

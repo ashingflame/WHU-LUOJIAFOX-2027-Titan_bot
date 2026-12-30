@@ -2,11 +2,13 @@
 
 正常控制采用 [VT13 直连与云台跟随](./云台跟随.md)。[EmberProbe](./EmberProbe调试.md) 用于观察状态和独立点动，USB CDC 作为备用调试入口。控制任务和轮速环见 [底盘源码导读](./底盘源码导读.md)。
 
-板端使用 STM32H723、FreeRTOS 和 RM2027-LFCore。上电默认在模式 3 等待遥控使能。遥控置 0 档、左杆回中并松开 WASD，确认云台相对角有效后切入 N 档用左杆或 S 档用键盘。两档均跟随云台，回中只停止平移，回 0 档撤销输出。裁判系统、功率分配和超电任务尚未接入。整车跟随和带载参数待实测。
+板端使用 STM32H723、FreeRTOS 和 RM2027-LFCore。六轮上电默认在模式 3 等待遥控使能。遥控置 0 档、左杆回中并松开 WASD，确认云台相对角有效后切入 N 档用左杆或 S 档用键盘。两档均跟随云台，回中只停止平移，回 0 档撤销输出。裁判系统、功率分配和超电任务尚未接入。整车跟随和带载参数待实测。
  
+与[云台工程](../gimbal/) 配套的 CAN3 协议和状态变量见[云台说明](../gimbal/README.md)。IMU 帧与 MiniPC 数据不会给车头相对角续期。当前没有独立的 `0x301` 数据源时，六轮跟随保持停机。
+
 ## 1　接线与构建
 
-六台 C620 接 CAN1（PD0 RX、PD1 TX），VT13 接 UART7（PE7 RX），云台板接 CAN3（PD12 RX、PD13 TX）。EmberProbe 选择 `build/can1-yaw3/WHU_2027_Heavy_Chassis_CAN1_YAW3.elf`，同目录有对应的 BIN 和 HEX。
+六台 C620 接 CAN1（PD0 RX、PD1 TX），拨弹盘 M3508 与 Yaw、Pitch GM6020 接 CAN2（PB5 RX、PB6 TX），VT13 接 UART7（PE7 RX），云台板接 CAN3（PD12 RX、PD13 TX）。EmberProbe 选择 `build/can1-yaw3/WHU_2027_Heavy_Chassis_CAN1_YAW3.elf`，同目录有对应的 BIN 和 HEX。
 
 从本目录打开 PowerShell。脚本会优先使用本机 MSYS2 的 UCRT64 编译器和 GNU Make，不烧录。
 
@@ -14,7 +16,7 @@
 .\build.cmd 1 test
 ```
 
-直接运行 `.\build.cmd` 只编译默认固件。已配置工具链时也可以执行 `make test` 和 `make board-chassis -j8`。若将云台板改接 CAN2，显式运行 `.\build.cmd 1 test 2`。
+直接运行 `.\build.cmd` 只编译默认固件。已配置工具链时也可以执行 `make test` 和 `make board-chassis -j8`。若将云台板改接 CAN2，显式运行 `.\build.cmd 1 test 2`，此版本会关闭机构控制。
 
 | CAN1 设备 | 电调 ID | 反馈帧 | 电流指令帧 |
 | --- | --- | --- | --- |
@@ -22,7 +24,9 @@
 | 右全向轮 | 5 | `0x205` | `0x1FF` 的第 1 槽 |
 | 左全向轮 | 6 | `0x206` | `0x1FF` 的第 2 槽，后两槽置零 |
 
-CAN1 和 CAN3 均使用经典 CAN、1 Mbit/s、标准帧、8 字节。两组电流帧由同一个任务发送。CAN1 的 `0x205`、`0x206` 为中轮反馈，云台相对角由 CAN3 的 `0x301` 提供。
+三路 CAN 均使用经典 CAN、1 Mbit/s、标准帧、8 字节。两组电流帧由同一个任务发送。CAN1 的 `0x205`、`0x206` 为中轮反馈，云台相对角由 CAN3 的 `0x301` 提供。
+
+[CAN2 三台机构电机与 CAN3 IMU](./CAN2机构与云台IMU.md) 使用独立的反馈和控制状态。**默认版上电后，Yaw、Pitch 同时在线即锁住当前位置，无需写入调试命令。** 拨弹盘保持停机。ID 暂定为 1、2、3，未核对前请选文件名以 `_CAN2_MONITOR.elf` 结尾的 CAN2 只读版。
 
 ## 2　USB 备用调试
 
@@ -78,6 +82,6 @@ CAN1 和 CAN3 均使用经典 CAN、1 Mbit/s、标准帧、8 字节。两组电�
 - [app_chassis.cpp](RM2027-LFCore/4_Application/Chassis/app_chassis.cpp) 由 main 初始化，Control_Task 按 2 ms 执行反馈、控制和两组发送。
 - [chassis_bus.cpp](RM2027-LFCore/4_Application/Chassis/chassis_bus.cpp) 只负责配置六台电机和调用 [LFCore 电机驱动](RM2027-LFCore/2_Device/Motor/MOTOR_USAGE.md)。使用 MotorBase 注册和分发、DjiMotor 读取、setCommand 与 sendGroup，不另写电机协议。
 - [chassis_controller.cpp](RM2027-LFCore/4_Application/Chassis/chassis_controller.cpp) 的 mixWheelRpm 负责混控。六个 LFCore PID 分开存储积分和目标历史。英雄 RMUC 的 `chassis_task.c/.h` 用 m/s 和逐拍积分，因此 Kp、Kf 乘原速度系数，Ki 另除以 0.002 s。中轮增益暂用麦轮初值。
-- [wheel_debug.cpp](RM2027-LFCore/4_Application/Chassis/wheel_debug.cpp) 接收 SWD 变量提交和 USB 指令，[wheel_usb.cpp](RM2027-LFCore/4_Application/Chassis/wheel_usb.cpp) 输出状态。没有启动遥控及哨兵自主控制。
+- [wheel_debug.cpp](RM2027-LFCore/4_Application/Chassis/wheel_debug.cpp) 接收 SWD 变量提交和 USB 指令，[wheel_usb.cpp](RM2027-LFCore/4_Application/Chassis/wheel_usb.cpp) 输出状态。VT13 已接入，哨兵自主控制未启动。
 - [tests/test_wheels.cpp](tests/test_wheels.cpp) 在 PC 上调用实际应用、PID 和 DJI 驱动，替代硬件时钟、调度和 CAN 收发。检查轮序、速度合成、零速制动、超时及故障退出。无法覆盖实际 USB 枚举、总线负载、实时性或带载表现。
 - 以 Makefile 和当前源文件为准。保留的 CubeMX 模板中仍含其他外设，重新生成会影响任务、初始化与 USB 回调，合并时需核对改动。
