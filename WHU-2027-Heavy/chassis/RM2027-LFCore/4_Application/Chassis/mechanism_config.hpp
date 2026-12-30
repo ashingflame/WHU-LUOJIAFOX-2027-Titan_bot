@@ -46,6 +46,8 @@ constexpr uint32_t kFeederProgressMs = 400;
 constexpr float kFeederToleranceDeg = 0.5f;
 constexpr int kFeederStopRpm = 10;
 constexpr int32_t kFeederMaxRpm = 200;
+// 扳机开关连续送弹的转子转速。方向未知，先取低速；实际正反由 kFeeder.sign 和接线决定。
+constexpr int32_t kFeederTriggerRpm = 200;
 constexpr int16_t kFeederCurrentLimit = 1000;
 static_assert(kFeederTimeoutMs * kFeederMaxRpm * 360.0f / 60000.0f >
               kFeederStepCdeg * 0.01f * kFeeder.reduction, "Feeder timeout too short");

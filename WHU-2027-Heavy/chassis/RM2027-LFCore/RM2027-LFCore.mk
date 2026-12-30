@@ -17,6 +17,10 @@ $(CORE_DIR)/1_Middleware/Driver/CAN/bsp_can.cpp \
 $(CORE_DIR)/1_Middleware/Algorithm/PID/alg_pid.cpp \
 $(CORE_DIR)/2_Device/Motor/dvc_motor.cpp \
 $(CORE_DIR)/2_Device/Motor/dvc_dji_motor.cpp \
+$(CORE_DIR)/2_Device/WS2812/dvc_ws2812.cpp \
+$(CORE_DIR)/2_Device/Servo/dvc_servo.cpp \
+$(CORE_DIR)/4_Application/Indicator/app_indicator.cpp \
+$(CORE_DIR)/4_Application/Servo/app_servo.cpp \
 $(wildcard $(CORE_DIR)/4_Application/Chassis/*.cpp)
 
 LFCORE_OBJECTS := $(addprefix $(BUILD_DIR)/,$(filter $(CORE_DIR)/%,$(CPP_SOURCES:.cpp=.o)))
@@ -24,18 +28,18 @@ $(LFCORE_OBJECTS): $(CORE_DIR)/RM2027-LFCore.mk Core.mk
 
 # 获取所有子目录（用于头文件包含路径）
 MIDDLEWARE_SUBDIRS := \
-$(patsubst %/,%,$(wildcard $(CORE_DIR)/1_Middleware/*/)) \
-$(patsubst %/,%,$(wildcard $(CORE_DIR)/1_Middleware/*/*/))
+$(patsubst %/,%,$(filter %/,$(wildcard $(CORE_DIR)/1_Middleware/*/))) \
+$(patsubst %/,%,$(filter %/,$(wildcard $(CORE_DIR)/1_Middleware/*/*/)))
 
 DEVICE_SUBDIRS := \
-$(wildcard $(CORE_DIR)/2_Device/*)
+$(patsubst %/,%,$(filter %/,$(wildcard $(CORE_DIR)/2_Device/*/)))
 
 APP_SUBDIRS := \
-$(wildcard $(CORE_DIR)/4_Application/*)
+$(patsubst %/,%,$(filter %/,$(wildcard $(CORE_DIR)/4_Application/*/)))
 
 LUOJIAFOX_SUBDIRS := \
 $(wildcard $(CORE_DIR)/3_LuojiaFox) \
-$(patsubst %/,%,$(wildcard $(CORE_DIR)/3_LuojiaFox/*/))
+$(patsubst %/,%,$(filter %/,$(wildcard $(CORE_DIR)/3_LuojiaFox/*/)))
 
 C_INCLUDES += \
 -I$(CORE_DIR) \

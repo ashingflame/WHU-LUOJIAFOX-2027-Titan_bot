@@ -538,12 +538,12 @@ static void serial(uint8_t byte)
 
 // Independent bit packing and bitwise CRC for the Hero 21-byte VT13 frame.
 static void radio(int mode, int x = 0, int y = 0, int keys = 0, bool bad = false,
-                  unsigned splitCycles = 0, int wheel = 0, int ch0 = 0, int ch1 = 0)
+                  unsigned splitCycles = 0, int wheel = 0, int ch0 = 0, int ch1 = 0, int trigger = 0)
 {
     uint8_t bytes[21] = {0xa9, 0x53};
     const uint64_t fields = uint64_t(1024 + ch0) | (uint64_t(1024 + ch1) << 11) | (uint64_t(1024 + x) << 22)
                           | (uint64_t(1024 + y) << 33) | (uint64_t(mode) << 44)
-                          | (uint64_t(1024 + wheel) << 49);
+                          | (uint64_t(1024 + wheel) << 49) | (uint64_t(trigger ? 1U : 0U) << 60);
     for (int i = 0; i < 8; ++i) { bytes[2+i] = uint8_t(fields >> (8*i)); }
     bytes[17] = uint8_t(keys);
     bytes[18] = uint8_t(keys >> 8);
@@ -996,6 +996,33 @@ static void testMechanisms(const char* scenario)
     assert(s.mode == GimbalMode::Off);
     std::puts("PASS VT13 centered right stick interlock, independent relative yaw, RC and USB stop");
 
+    // VT13 扳机：每按一次计数 +1，奇偶控制拨弹盘低速连续转动。
+    cmd.gimbal_enable = 0;
+    enableFollow();
+    step();
+    assert(!g_wheel_status.follow.rc_trigger && s.feeder_trigger_count == 0 && !s.feeder_trigger_on);
+    radio(1, 0, 0, 0, false, 0, 0, 0, 0, 1);
+    step();
+    assert(g_wheel_status.follow.rc_trigger && s.feeder_trigger_count == 1 && s.feeder_trigger_on);
+    step();
+    assert(s.feeder_state == State::Running && s.feeder_target_rpm == kFeederTriggerRpm);
+    assert(mechanismSent[f] > 0);
+    radio(1, 0, 0, 0, false, 0, 0, 0, 0, 1);
+    step();
+    assert(s.feeder_trigger_count == 1 && s.feeder_state == State::Running);
+    radio(1);
+    step();
+    assert(s.feeder_trigger_count == 1 && s.feeder_trigger_on && s.feeder_state == State::Running);
+    radio(1, 0, 0, 0, false, 0, 0, 0, 0, 1);
+    step();
+    assert(s.feeder_trigger_count == 2 && !s.feeder_trigger_on);
+    step();
+    assert(s.feeder_state == State::Stop && mechanismSent[f] == 0);
+    radio(0);
+    step();
+    assert(s.feeder_trigger_count == 0 && !s.feeder_trigger_on);
+    std::puts("PASS VT13 trigger toggles feeder speed on/off and resets on stop");
+
     cmd.gimbal_enable = 0;
     enableFollow();
     step();
@@ -1027,12 +1054,12 @@ static void testRadioStartup()
     assert(f.armed);
     radio(1);
     run();
-    stopped(State::Timeout); // no yaw, including on the first enable
+    assert(s.output.state == State::Running && s.output.active == kAllWheels && f.active);
+    assert(f.command.vx_mps == 0 && f.command.vy_mps == 0 && f.command.wz_rad_s == 0);
     yawFrame();
     run();
-    stopped(State::Timeout);
-    assert(!f.armed && f.rc_frames == 3 && f.yaw_frames == 1);
-    std::puts("PASS VT13 boot: no DAP writes, no arming with a held stick or missing yaw");
+    assert(s.output.state == State::Running && f.armed && f.yaw_frames == 1 && f.rc_frames == 3);
+    std::puts("PASS VT13 boot: no DAP writes, no arming with a held stick, translation without yaw");
 
     const auto hold = [&](int mode, int x, int y, int keys, int yaw, int wheel = 0) {
         for (int tick = 0; tick < 1500; ++tick) {
@@ -1097,8 +1124,9 @@ static void testRadioStartup()
     radio(1, 660);
     yawFrame(0, false);
     run();
-    stopped(State::Invalid);
     assert(f.rc_frames == before + 1 && f.yaw_errors == 1);
+    assert(s.output.state == State::Running && f.active && f.command.vx_mps > 0);
+    assert(f.command.wz_rad_s == 0);
     enableFollow();
     radio(0);
     run();
@@ -1109,6 +1137,7 @@ static void testRadioStartup()
 static void testFollowLink()
 {
     auto& cmd = g_wheel_cmd;
+    const auto& s = g_wheel_status;
     const auto& f = g_wheel_status.follow;
     cmd.mode = 3;
     cmd.seq = 0;
@@ -1247,43 +1276,52 @@ static void testFollowLink()
 
     now = 0xfffffff0u;
     run(); // discard DMA contents after a simulated long scheduling gap
-    for (int missing = 0; missing < 2; ++missing) {
-        enableFollow();
-        const int cycles = (missing == 0 ? kYawTimeoutMs : kRcTimeoutMs) / kPeriodMs;
-        for (int i = 1; i <= cycles; ++i) {
-            if (missing == 0) {
-                radio(1);
-                heavy_yaw_pack(data, 4500, serialNo, 1);
-                linkFrame(HEAVY_YAW_CAN_ID, data);
-            } else { yawFrame(500); }
-            run();
-            if (i < cycles) { assert(f.active); }
-        }
-        stopped(State::Timeout);
+    // Yaw ageout only drops rotation; radio ageout still stops the chassis.
+    enableFollow();
+    for (int i = 1; i <= int(kYawTimeoutMs / kPeriodMs); ++i) {
         radio(1);
-        yawFrame();
+        heavy_yaw_pack(data, 4500, serialNo, 1);
+        linkFrame(HEAVY_YAW_CAN_ID, data);
         run();
-        stopped(State::Timeout);
-        assert(!f.armed);
+        assert(f.active && s.output.state == State::Running);
     }
+    assert(f.yaw_age_ms == UINT32_MAX && f.command.wz_rad_s == 0);
+    enableFollow();
+    for (int i = 1; i <= int(kRcTimeoutMs / kPeriodMs); ++i) {
+        yawFrame(500);
+        run();
+        if (i < int(kRcTimeoutMs / kPeriodMs)) { assert(f.active); }
+    }
+    stopped(State::Timeout);
+    radio(1);
+    yawFrame();
+    run();
+    stopped(State::Timeout);
+    assert(!f.armed);
     enableFollow();
     heavy_yaw_pack(data, 500, serialNo - 1, 1);
     linkFrame(HEAVY_YAW_CAN_ID, data);
     run();
     assert(f.yaw_deg == 0 && f.yaw_age_ms == kPeriodMs);
+    uint32_t yawErrors = f.yaw_errors;
     yawFrame(0, false);
     yawFrame();
     run();
-    stopped(State::Invalid);
+    assert(f.yaw_errors == yawErrors + 1 && f.command.wz_rad_s == 0);
+    assert(s.output.state == State::Running && f.active);
     enableFollow();
+    yawErrors = f.yaw_errors;
     linkFrame(HEAVY_YAW_CAN_ID, data, 7);
     run();
-    stopped(State::Invalid);
+    assert(f.yaw_errors == yawErrors + 1 && f.command.wz_rad_s == 0);
+    assert(s.output.state == State::Running && f.active);
     enableFollow();
+    yawErrors = f.yaw_errors;
     data[2] = 0x7f;
     linkFrame(HEAVY_YAW_CAN_ID, data);
     run();
-    stopped(State::Invalid);
+    assert(f.yaw_errors == yawErrors + 1 && f.command.wz_rad_s == 0);
+    assert(s.output.state == State::Running && f.active);
     std::puts("PASS independent VT13/yaw timeout, tick wrap, duplicate, out-of-order and invalid yaw");
 
     enableFollow();
@@ -1292,15 +1330,18 @@ static void testFollowLink()
     stopped(State::Stop);
     assert(!f.armed);
     enableFollow();
+    uint32_t linkErrors = f.yaw_errors;
     linkStats.bus_off = true;
     run();
+    assert(f.yaw_errors == linkErrors + 1 && s.output.state == State::Running && f.active);
     linkStats.bus_off = false;
     run();
-    stopped(State::CanFault);
+    assert(s.output.state == State::Running && f.active);
     enableFollow();
+    linkErrors = f.yaw_errors;
     ++linkStats.rx_lost;
     run();
-    stopped(State::CanFault);
+    assert(f.yaw_errors == linkErrors + 1 && s.output.state == State::Running && f.active);
     enableFollow();
     failId = 0x1ff;
     run(2);
@@ -1310,7 +1351,7 @@ static void testFollowLink()
     run();
     stopped(State::Offline);
     assert(!f.armed);
-    std::puts("PASS USB STOP, link bus-off, RX loss, wheel disconnect and TX failure latch");
+    std::puts("PASS USB STOP, link fault decoupled, wheel disconnect and TX failure latch");
 
     cmd.mode = 4;
     cmd.forward = 2000;

@@ -56,15 +56,13 @@ ifneq ($(words $(BOARD_BUILD_GOALS)),0)
 
   ifeq ($(BOARD_BUILD_GOALS),board-chassis)
     BOARD_ROLE := 1
-    BUILD_DIR := build/board_chassis
   else
     BOARD_ROLE := 2
-    BUILD_DIR := build/board_gimbal
   endif
 endif
 
 BOARD_ROLE ?= 2
-BUILD_DIR ?= build/board_gimbal
+BUILD_DIR ?= build
 
 ifneq ($(BOARD_ROLE),2)
   $(error Use the separate Heavy chassis project for BOARD_ROLE=1)

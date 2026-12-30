@@ -112,7 +112,7 @@ LDSCRIPT = STM32H723XG_FLASH_modified.ld
 # LDSCRIPT = STM32H723XG_FLASH.ld
 
 # libraries
-LIBS = -lc -lm -lnosys -larm_cortexM7lfsp_math
+LIBS = -lstdc++ -lc -lm -lnosys -larm_cortexM7lfsp_math
 LIBDIR = -LMiddlewares/ST/ARM/DSP/Lib
 LDFLAGS = $(MCU) -specs=nano.specs -T$(LDSCRIPT) $(LIBDIR) $(LIBS) -Wl,-Map=$(BUILD_DIR)/$(TARGET).map,--cref -Wl,--gc-sections
 

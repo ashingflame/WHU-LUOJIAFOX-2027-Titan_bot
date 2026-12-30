@@ -6,6 +6,8 @@ extern "C" {
 volatile chassis_app::MechanismCommand g_mechanism_cmd{
     chassis_app::kGimbalBootHold ? 1U : 0U, chassis_app::kFeederStepCdeg, 0};
 volatile chassis_app::FeederPid g_feeder_pid = chassis_app::kHeroFeederPid;
+volatile int16_t g_feeder_current_limit = chassis_app::kFeederCurrentLimit;
+volatile int32_t g_feeder_trigger_rpm = chassis_app::kFeederTriggerRpm;
 chassis_app::MechanismStatus g_mechanism_status{};
 }
 
@@ -48,6 +50,25 @@ void regulate(AxisLoop& loop, const GimbalGains& gains, float angle, float gyro,
     loop.rate_rad_s = clamp(gains.angleKp * loop.error_deg + loop.integral + gains.gyroKd * gyro,
                             kGimbalMaxDps * kRadPerDeg);
     loop.voltage = int16_t(clamp(gains.speedKp * (loop.rate_rad_s - gyro), kGimbalVoltageLimit));
+}
+
+// 调试窗口写入的电流限幅取绝对值并限制在 DJI 原始指令范围内。
+float feederCurrentLimit()
+{
+    int32_t limit = g_feeder_current_limit;
+    if (limit < 0) { limit = -limit; }
+    if (limit > DJI_M3508_MAX_COMMAND) { limit = DJI_M3508_MAX_COMMAND; }
+    return static_cast<float>(limit);
+}
+
+// 调试窗口写入的目标转速限制在 ±kFeederDebugMaxRpm 内，负数即反向。
+float feederTriggerRpm()
+{
+    constexpr int32_t kFeederDebugMaxRpm = 1000;
+    int32_t rpm = g_feeder_trigger_rpm;
+    if (rpm > kFeederDebugMaxRpm) { rpm = kFeederDebugMaxRpm; }
+    if (rpm < -kFeederDebugMaxRpm) { rpm = -kFeederDebugMaxRpm; }
+    return static_cast<float>(rpm);
 }
 
 float stickRate(int channel, float heroGain)
@@ -156,15 +177,49 @@ void MechanismControl::stepGimbal(const FollowStatus& radio)
     regulate(s.pitch, kPitchLoop, pitchDeg, imu ? s.imu.pitch_rad_s : pitch.speed_dps * kRadPerDeg, false);
 }
 
+void MechanismControl::stepTriggerFeeder()
+{
+    auto& s = status_;
+    if ((trigger_count_ & 1U) == 0U) {
+        trigger_speed_active_ = false;
+        stopFeeder(State::Stop);
+        s.feeder_ready = true;
+        return;
+    }
+    const AxisFeedback& fb = s.feedback.feeder;
+    if (!fb.online) { trigger_speed_active_ = false; stopFeeder(State::Offline); return; }
+    if (motorFault(fb)) { trigger_speed_active_ = false; stopFeeder(State::MotorFault); return; }
+    const float currentLimit = feederCurrentLimit();
+    if (!trigger_speed_active_) {
+        FeederGains gains{};
+        if (!readFeederGains(g_feeder_pid.speed, gains)) { stopFeeder(State::Invalid); return; }
+        initFeederLoop(speed_, gains, currentLimit);
+        feeder_ms_ = s.tick_ms;
+        trigger_speed_active_ = true;
+    }
+    speed_.setOutMax(currentLimit); // 运行中修改调试限幅立即生效
+    s.feeder_ready = false;
+    s.feeder_state = State::Running;
+    s.feeder_done = false;
+    s.feeder_elapsed_ms = s.tick_ms - feeder_ms_;
+    s.feeder_target_rpm = feederTriggerRpm();
+    speed_.setTarget(s.feeder_target_rpm);
+    speed_.setNow(fb.rpm);
+    speed_.timCalculatePeriodElapsedCallback();
+    s.feeder_current = int16_t(speed_.getOut());
+}
+
 void MechanismControl::stepFeeder()
 {
     auto& s = status_;
     const uint32_t seq = g_mechanism_cmd.feeder_seq;
     if (!seq) {
-        stopFeeder(State::Stop);
-        s.feeder_ready = true;
+        stepTriggerFeeder();
         return;
     }
+    // 手动位置指令优先；同时清掉扳机计数，避免退出后意外启动。
+    trigger_speed_active_ = false;
+    trigger_count_ = 0;
     if (seq != 1) { stopFeeder(State::Invalid); return; }
     if (!s.feeder_ready && s.feeder_state != State::Running) { return; }
     const AxisFeedback& fb = s.feedback.feeder;
@@ -187,8 +242,9 @@ void MechanismControl::stepFeeder()
         s.feeder_state = State::Running;
         s.feeder_pid = gains;
         initFeederLoop(position_, gains.position, kFeederMaxRpm);
-        initFeederLoop(speed_, gains.speed, kFeederCurrentLimit);
+        initFeederLoop(speed_, gains.speed, feederCurrentLimit());
     }
+    speed_.setOutMax(feederCurrentLimit()); // 运行中修改调试限幅立即生效
     s.feeder_elapsed_ms = s.tick_ms - feeder_ms_;
     s.feeder_error_deg = s.feeder_target_deg - fb.travel_deg;
     const float error = std::fabs(s.feeder_error_deg);
@@ -255,12 +311,24 @@ void MechanismControl::update(const FollowStatus& radio, bool linkHealthy, bool 
     else if (s.tick_ms - previous > kFeedbackTimeoutMs &&
              (s.mode != GimbalMode::Off || s.feeder_state == State::Running)) { fault = State::Timeout; }
     if (fault != State::Idle) {
+        trigger_count_ = 0;
+        trigger_speed_active_ = false;
         stopGimbal(fault);
         stopFeeder(fault);
     } else {
         stepGimbal(radio);
         stepFeeder();
     }
+    // 扳机只在正常跟随且遥控有效时计数，每按一次加 1，奇偶作为开关。
+    const bool triggerPressed = radioPresent && radio.rc_trigger;
+    if (!triggerPressed) {
+        trigger_prev_ = false;
+    } else if (!trigger_prev_) {
+        trigger_prev_ = true;
+        if (fault == State::Idle) { ++trigger_count_; }
+    }
+    s.feeder_trigger_count = trigger_count_;
+    s.feeder_trigger_on = (trigger_count_ & 1U) != 0U;
     if (!motors_.transmit(s.feeder_state == State::Running, s.feeder_current,
                           s.mode != GimbalMode::Off, s.yaw.voltage, s.pitch.voltage)) {
         stopGimbal(State::CanFault);

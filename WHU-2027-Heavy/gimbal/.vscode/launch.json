@@ -6,7 +6,7 @@
             "type": "emberprobe",
             "request": "attach",
             "cwd": "${workspaceFolder}",
-            "executable": "${workspaceFolder}/build/board_gimbal/WHU_2027_Heavy_Gimbal.elf",
+            "executable": "${workspaceFolder}/build/WHU_2027_Heavy_Gimbal.elf",
             "rtos": "FreeRTOS"
         }
     ]

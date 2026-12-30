@@ -6,7 +6,7 @@
             "type": "emberprobe",
             "request": "attach",
             "cwd": "${workspaceFolder}/WHU-2027-Heavy/chassis",
-            "executable": "${workspaceFolder}/WHU-2027-Heavy/chassis/build/can1-yaw3/WHU_2027_Heavy_Chassis_CAN1_YAW3.elf",
+            "executable": "${workspaceFolder}/WHU-2027-Heavy/chassis/build/default/WHU_2027_Heavy_Chassis_Default.elf",
             "rtos": "FreeRTOS"
         },
         {
@@ -14,26 +14,26 @@
             "type": "emberprobe",
             "request": "launch",
             "cwd": "${workspaceFolder}/WHU-2027-Heavy/chassis",
-            "executable": "${workspaceFolder}/WHU-2027-Heavy/chassis/build/can1-yaw3/WHU_2027_Heavy_Chassis_CAN1_YAW3.elf",
+            "executable": "${workspaceFolder}/WHU-2027-Heavy/chassis/build/default/WHU_2027_Heavy_Chassis_Default.elf",
             "preLaunchTask": "MC02 轮组 CAN1 + 云台 CAN3 测试与编译",
             "runToEntryPoint": "main",
             "rtos": "FreeRTOS"
         },
         {
-            "name": "MC02 轮组 CAN1 + 云台 CAN2 · 附加调试（不烧录，可能暂停）",
+            "name": "MC02 CAN2 只读监视版 · 附加调试（不烧录，可能暂停）",
             "type": "emberprobe",
             "request": "attach",
             "cwd": "${workspaceFolder}/WHU-2027-Heavy/chassis",
-            "executable": "${workspaceFolder}/WHU-2027-Heavy/chassis/build/can1-yaw2/WHU_2027_Heavy_Chassis_CAN1_YAW2.elf",
+            "executable": "${workspaceFolder}/WHU-2027-Heavy/chassis/build/can2_monitor/WHU_2027_Heavy_Chassis_CAN2_Monitor.elf",
             "rtos": "FreeRTOS"
         },
         {
-            "name": "MC02 轮组 CAN1 + 云台 CAN2 · 测试、编译、烧录并停在 main",
+            "name": "MC02 CAN2 只读监视版 · 测试、编译、烧录并停在 main",
             "type": "emberprobe",
             "request": "launch",
             "cwd": "${workspaceFolder}/WHU-2027-Heavy/chassis",
-            "executable": "${workspaceFolder}/WHU-2027-Heavy/chassis/build/can1-yaw2/WHU_2027_Heavy_Chassis_CAN1_YAW2.elf",
-            "preLaunchTask": "MC02 轮组 CAN1 + 云台 CAN2 测试与编译",
+            "executable": "${workspaceFolder}/WHU-2027-Heavy/chassis/build/can2_monitor/WHU_2027_Heavy_Chassis_CAN2_Monitor.elf",
+            "preLaunchTask": "MC02 CAN2 只读监视版 测试与编译",
             "runToEntryPoint": "main",
             "rtos": "FreeRTOS"
         }

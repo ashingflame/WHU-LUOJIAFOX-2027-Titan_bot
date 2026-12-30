@@ -22,6 +22,7 @@ void ChassisInput::receiveRadio(const RadioCommand& rc, uint32_t now)
     status_.rc_left = rc.left;
     status_.rc_enabled = rc.enabled;
     status_.rc_neutral = rc.neutral;
+    status_.rc_trigger = rc.trigger;
     if (!rc.enabled) { disabled_ = true; }  // 不能被同一拍后续的使能帧覆盖
 }
 
@@ -31,7 +32,6 @@ void ChassisInput::receiveYaw(float relative_deg, uint16_t sequence, uint32_t no
         invalidateYaw();
         return;
     }
-    if (yaw_seen_ && status_.active && now - yaw_ms_ >= kYawTimeoutMs) { input_fault_ = State::Timeout; }
     yaw_ms_ = now;
     yaw_seen_ = true;
     ++status_.yaw_frames;
@@ -46,11 +46,11 @@ void ChassisInput::invalidateRadio()
     input_fault_ = State::Invalid;
 }
 
-void ChassisInput::invalidateYaw(State reason)
+// 相对角只用于转向，异常不影响底盘的平移使能与停车判定。
+void ChassisInput::invalidateYaw()
 {
     ++status_.yaw_errors;
     yaw_seen_ = false;
-    input_fault_ = reason;
 }
 
 void ChassisInput::publish(Request next)

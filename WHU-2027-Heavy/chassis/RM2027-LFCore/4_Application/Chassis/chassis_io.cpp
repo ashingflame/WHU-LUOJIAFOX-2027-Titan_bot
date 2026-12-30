@@ -126,7 +126,7 @@ bool pollChassisIo(ChassisInput& input)
                          && stats.rx_lost == last_lost;
     last_lost = stats.rx_lost;
     if (!healthy) {
-        input.invalidateYaw(State::CanFault);
+        input.invalidateYaw();
     } else if (sample.invalid) {
         input.invalidateYaw();
     } else if (sample.pending) {

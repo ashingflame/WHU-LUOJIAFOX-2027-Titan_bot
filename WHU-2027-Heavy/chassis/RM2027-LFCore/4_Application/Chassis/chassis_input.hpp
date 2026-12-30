@@ -31,6 +31,7 @@ struct RadioCommand {
     int16_t ch0 = 0, ch1 = 0, ch2 = 0, ch3 = 0;
     uint8_t mode = 0;
     bool enabled = false, neutral = false;
+    bool trigger = false;         // VT13 扳机键，1 = 按下
 };
 
 struct FollowStatus {
@@ -38,6 +39,7 @@ struct FollowStatus {
     int16_t ch2 = 0, ch3 = 0;
     uint16_t yaw_sequence = 0;
     bool armed = false, active = false, rc_enabled = false, rc_neutral = false;
+    bool rc_trigger = false;
     uint32_t rc_age_ms = UINT32_MAX, yaw_age_ms = UINT32_MAX;
     float rc_forward = 0, rc_left = 0, yaw_deg = 0;
     BodyVelocity command{}, measured{};
@@ -54,7 +56,7 @@ public:
     void receiveRadio(const RadioCommand& rc, uint32_t now);
     void receiveYaw(float relative_deg, uint16_t sequence, uint32_t now);
     void invalidateRadio();
-    void invalidateYaw(State reason = State::Invalid);
+    void invalidateYaw();
     const Request& select(uint32_t mode, const Request& debug, const Feedback& fb);
     void onOutput(State state);
     const FollowStatus& status() const { return status_; }

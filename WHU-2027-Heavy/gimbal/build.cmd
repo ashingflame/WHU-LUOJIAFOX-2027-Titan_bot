@@ -8,7 +8,7 @@ if /i "%~1"=="test" (
 )
 make board-gimbal -j8
 if errorlevel 1 goto failed
-echo Firmware: build\board_gimbal\WHU_2027_Heavy_Gimbal.bin
+echo Firmware: build\WHU_2027_Heavy_Gimbal.bin
 popd
 exit /b 0
 :failed

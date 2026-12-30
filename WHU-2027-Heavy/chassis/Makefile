@@ -37,11 +37,16 @@ ifeq ($(CAN2_MONITOR_ONLY),1)
   ifneq ($(WHEEL_CAN)-$(YAW_CAN),1-3)
     $(error CAN2 monitor requires wheel CAN1 and yaw CAN3)
   endif
-  MONITOR_SUFFIX := _CAN2_MONITOR
 else ifneq ($(CAN2_MONITOR_ONLY),0)
   $(error CAN2_MONITOR_ONLY must be 0 or 1)
 endif
-TARGET = WHU_2027_Heavy_Chassis_CAN$(WHEEL_CAN)_YAW$(YAW_CAN)$(MONITOR_SUFFIX)
+ifeq ($(CAN2_MONITOR_ONLY),1)
+  BUILD_DIR := build/can2_monitor
+  TARGET := WHU_2027_Heavy_Chassis_CAN2_Monitor
+else
+  BUILD_DIR := build/default
+  TARGET := WHU_2027_Heavy_Chassis_Default
+endif
 .DEFAULT_GOAL := all
 
 
@@ -78,7 +83,6 @@ BOARD_ROLE := 1
 ifneq ($(BOARD_ROLE),1)
   $(error This project only supports BOARD_ROLE=1)
 endif
-BUILD_DIR := build/can$(WHEEL_CAN)-yaw$(YAW_CAN)$(if $(MONITOR_SUFFIX),-can2-monitor)
 
 #######################################
 # paths
@@ -213,7 +217,7 @@ board-chassis: all
 
 # PC 验证使用工程本身的 PID、DJI 电机驱动、混控与任务单步入口。
 HOST_CXX ?= g++
-TEST_SRC := tests/test_wheels.cpp $(filter-out %/wheel_usb.cpp %/bsp_can.cpp,$(CPP_SOURCES)) $(CRC_SRC)
+TEST_SRC := tests/test_wheels.cpp $(filter-out %/wheel_usb.cpp %/bsp_can.cpp %/dvc_ws2812.cpp %/app_indicator.cpp %/app_servo.cpp %/dvc_servo.cpp,$(CPP_SOURCES)) $(CRC_SRC)
 .PHONY: test
 test: | $(BUILD_DIR)
 	@$(HOST_CXX) -std=c++14 -O2 -Wall -Wextra -Werror $(CHASSIS_DEFS) -Itests/stubs $(C_INCLUDES) $(TEST_SRC) -o $(BUILD_DIR)/test_wheels.exe

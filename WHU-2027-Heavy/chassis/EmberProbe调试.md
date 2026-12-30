@@ -2,11 +2,11 @@
 
 只需 DAP-LINK 连接电脑和 MC02 的 SWD 口。调试时板载 USB 数据线可以不接。六台 C620 仍接 CAN1，供电按底盘原接线。上电默认是 VT13 跟随待机（模式 3）。调试前遥控置 0 档，核对[板间 CAN 与接线](./云台跟随.md)。**固定底盘，六轮全部架空，准备好独立断电手段。** 烧录、复位、附加和断点调试前先断开电机动力电源。
 
-CAN2 机构联调见 [拨弹盘、Yaw 和 Pitch](./CAN2机构与云台IMU.md)。**默认版上电自动锁定两轴**，复位也会重新触发。核对电机 ID 用 [CAN2 只读版](./build/can1-yaw3-can2-monitor/WHU_2027_Heavy_Chassis_CAN1_YAW3_CAN2_MONITOR.elf)。`g_mechanism_scan` 按反馈 ID 记录，`g_mechanism_status` 按暂定轴名记录。只读限制只覆盖 CAN2，六轮控制仍有效。附加与烧录前断开电机动力并支撑好俯仰轴。
+CAN2 机构联调见 [拨弹盘、Yaw 和 Pitch](./CAN2机构与云台IMU.md)。**默认版上电自动锁定两轴**，复位也会重新触发。核对电机 ID 用 [CAN2 只读版](./build/can2_monitor/WHU_2027_Heavy_Chassis_CAN2_Monitor.elf)。`g_mechanism_scan` 按反馈 ID 记录，`g_mechanism_status` 按暂定轴名记录。只读限制只覆盖 CAN2，六轮控制仍有效。附加与烧录前断开电机动力并支撑好俯仰轴。
 
 ## 1　选对固件和探针
 
-1. 在 VS Code 打开[仓库根目录](../../.vscode/settings.json)或直接打开 [chassis](./.vscode/settings.json) 均可。按 `Ctrl+Shift+B` 跑 PC 测试并编译轮组 CAN1、板间 CAN3 版，板间 CAN2 版在任务列表单独选择。编译任务只生成文件。
+1. 在 VS Code 打开[仓库根目录](../../.vscode/settings.json)或直接打开 [chassis](./.vscode/settings.json) 均可。按 `Ctrl+Shift+B` 跑 PC 测试并编译轮组 CAN1、板间 CAN3 版，CAN2 只读监视版在任务列表单独选择。编译任务只生成文件。
 2. 按接口标识连接 SWDIO、SWCLK、GND。MC02 工程将 PA13、PA14 分别配置为 SWDIO、SWCLK。若探针需要 VTref，按其说明接目标参考电压，勿把供电输出接到另一电源输出。
 3. 展开 EmberProbe 的 **MCU 配置**，选择自己的 CMSIS-DAP 探针。调试器脚本用 `interface/cmsis-dap.cfg`，目标脚本用 `target/stm32h7x.cfg`（STM32H723VGT6）。已配置 OpenOCD、SWD 和初始时钟 1000 kHz。
 4. 在侧栏选择 [云台 CAN3 版 ELF](./build/can1-yaw3/WHU_2027_Heavy_Chassis_CAN1_YAW3.elf)。仅改接云台 CAN2 时选 [CAN2 备选固件](./build/can1-yaw2/WHU_2027_Heavy_Chassis_CAN1_YAW2.elf)。侧栏按工作区保存路径，旧的 `build/can1/` 文件不会自动切换到新版。下载和独立采样前核对路径。F5 使用所选启动项中的 ELF。
@@ -63,6 +63,10 @@ CAN2 机构联调见 [拨弹盘、Yaw 和 Pitch](./CAN2机构与云台IMU.md)。
 | 3 VT13 云台跟随 | 摇杆满量程和混控后的六轮目标仍限于 ±1000 RPM |
 | 5 定时轨迹、6 轮轴同速 | 默认禁用。切换到这两个模式会停车，提交启动序号将返回 `Invalid` |
 
+### 舵机调试
+
+PE13 / TIM1_CH3 输出 50 Hz 舵机 PWM，总周期 20 ms（20000 µs），脉宽 500~2500 µs。目前没有输入映射，直接用铅笔图标把 `g_servo_pulse_us` 加入写入列表修改脉宽（单位 µs，超出范围按 500/2500 截断），默认 1500。舵机控制任务每 10 ms 把该值写入比较寄存器。
+
 ## 3　第一次点动右全向轮
 
 搜索 **`g_wheel_cmd`**，用铅笔图标把成员加入写入列表。逐个写入并检查回读，使用数值输入，关闭重复写入。**最后一次写 `seq` 才提交**。不要改写状态、PID 内部变量、电流或 CAN 缓冲区。
@@ -98,7 +102,7 @@ CAN2 机构联调见 [拨弹盘、Yaw 和 Pitch](./CAN2机构与云台IMU.md)。
 
 ## 6　检查 YAW 跟随
 
-正常遥控使用 `mode=3`，由 VT13 档位使能和停车。按[跟随联调步骤](./云台跟随.md)观察角度、角速度和六轮目标。此模式不靠探针序号运行，保持 `seq=0` 无法禁止遥控使能。停车使用遥控 0 档、USB `STOP` 或将 `mode` 切回 0。
+正常遥控使用 `mode=3`，由 VT13 档位使能和停车。按[跟随联调步骤](./云台跟随.md)观察角度、角速度和六轮目标。此模式不靠探针序号运行，保持 `seq=0` 无法禁止遥控使能。缺少板间相对角时仍可用 VT13 平移，只是不转向。停车使用遥控 0 档、USB `STOP` 或将 `mode` 切回 0。
 
 单独测试云台板相对角时可在不接 VT13 的情况下使用 `mode=4`。先写 `seq=0`，确认停稳后切换模式。给 `forward=0`、`left=0`，最后改变 `seq` 为新的非零值，最长跟随 1 秒。此时 `yaw` 字段被忽略，角度必须来自云台板。若 VT13 在线且置 0 档，模式 4 也会停车。
 
