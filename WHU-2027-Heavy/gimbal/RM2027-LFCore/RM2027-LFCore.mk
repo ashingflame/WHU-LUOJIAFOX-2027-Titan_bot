@@ -29,7 +29,8 @@ CPP_SOURCES := $(filter Core/Src/% %/alg_basic.cpp $(CORE_DIR)/1_Middleware/Algo
     $(CORE_DIR)/1_Middleware/Driver/SPI/% $(CORE_DIR)/1_Middleware/Driver/GPIO/% \
     $(CORE_DIR)/2_Device/BMI088/% $(CORE_DIR)/2_Device/BSP/% \
     %/dvc_motor.cpp %/dvc_dji_motor.cpp %/lf_core.cpp \
-    $(CORE_DIR)/4_Application/INS/% $(CORE_DIR)/4_Application/Gimbal/%,$(CPP_SOURCES))
+    $(CORE_DIR)/4_Application/INS/% $(CORE_DIR)/4_Application/Gimbal/% \
+    $(CORE_DIR)/2_Device/WS2812/% $(CORE_DIR)/4_Application/Indicator/%,$(CPP_SOURCES))
 C_SOURCES := $(filter-out $(CORE_DIR)/%,$(C_SOURCES)) \
     $(filter %/alg_mahony.c %/CRC8_CRC16.c,$(C_SOURCES))
 endif
@@ -39,18 +40,18 @@ $(LFCORE_OBJECTS): $(CORE_DIR)/RM2027-LFCore.mk Core.mk
 
 # 获取所有子目录（用于头文件包含路径）
 MIDDLEWARE_SUBDIRS := \
-$(patsubst %/,%,$(wildcard $(CORE_DIR)/1_Middleware/*/)) \
-$(patsubst %/,%,$(wildcard $(CORE_DIR)/1_Middleware/*/*/))
+$(patsubst %/,%,$(filter %/,$(wildcard $(CORE_DIR)/1_Middleware/*/))) \
+$(patsubst %/,%,$(filter %/,$(wildcard $(CORE_DIR)/1_Middleware/*/*/)))
 
 DEVICE_SUBDIRS := \
-$(wildcard $(CORE_DIR)/2_Device/*)
+$(patsubst %/,%,$(filter %/,$(wildcard $(CORE_DIR)/2_Device/*/)))
 
 APP_SUBDIRS := \
-$(wildcard $(CORE_DIR)/4_Application/*)
+$(patsubst %/,%,$(filter %/,$(wildcard $(CORE_DIR)/4_Application/*/)))
 
 LUOJIAFOX_SUBDIRS := \
 $(wildcard $(CORE_DIR)/3_LuojiaFox) \
-$(patsubst %/,%,$(wildcard $(CORE_DIR)/3_LuojiaFox/*/))
+$(patsubst %/,%,$(filter %/,$(wildcard $(CORE_DIR)/3_LuojiaFox/*/)))
 
 C_INCLUDES += \
 -I$(CORE_DIR) \

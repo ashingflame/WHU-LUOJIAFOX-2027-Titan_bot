@@ -5,17 +5,36 @@
             "label": "MC02 轮组 CAN1 + 云台 CAN3 测试与编译",
             "type": "process",
             "command": "cmd.exe",
-            "args": ["/d", "/c", "build.cmd", "1", "test", "3"],
-            "options": { "cwd": "${workspaceFolder}/WHU-2027-Heavy/chassis" },
+            "args": [
+                "/d",
+                "/c",
+                "build.cmd",
+                "default",
+                "test"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}/WHU-2027-Heavy/chassis"
+            },
             "problemMatcher": "$gcc",
-            "group": { "kind": "build", "isDefault": true }
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            }
         },
         {
-            "label": "MC02 轮组 CAN1 + 云台 CAN2 测试与编译",
+            "label": "MC02 CAN2 只读监视版 测试与编译",
             "type": "process",
             "command": "cmd.exe",
-            "args": ["/d", "/c", "build.cmd", "1", "test", "2"],
-            "options": { "cwd": "${workspaceFolder}/WHU-2027-Heavy/chassis" },
+            "args": [
+                "/d",
+                "/c",
+                "build.cmd",
+                "monitor",
+                "test"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}/WHU-2027-Heavy/chassis"
+            },
             "problemMatcher": "$gcc",
             "group": "build"
         }

@@ -2,21 +2,33 @@
 
 正常控制采用 [VT13 直连与云台跟随](./云台跟随.md)。[EmberProbe](./EmberProbe调试.md) 用于观察状态和独立点动，USB CDC 作为备用调试入口。控制任务和轮速环见 [底盘源码导读](./底盘源码导读.md)。
 
-板端使用 STM32H723、FreeRTOS 和 RM2027-LFCore。六轮上电默认在模式 3 等待遥控使能。遥控置 0 档、左杆回中并松开 WASD，确认云台相对角有效后切入 N 档用左杆或 S 档用键盘。两档均跟随云台，回中只停止平移，回 0 档撤销输出。裁判系统、功率分配和超电任务尚未接入。整车跟随和带载参数待实测。
+板端使用 STM32H723、FreeRTOS 和 RM2027-LFCore。六轮上电默认在模式 3 等待遥控使能。遥控置 0 档、左杆回中并松开 WASD 后切入 N 档用左杆或 S 档用键盘。两档都可以平移；云台相对角有效时同时跟随云台转向，回中只停止平移，回 0 档撤销输出。裁判系统、功率分配和超电任务尚未接入。整车跟随和带载参数待实测。
  
-与[云台工程](../gimbal/) 配套的 CAN3 协议和状态变量见[云台说明](../gimbal/README.md)。IMU 帧与 MiniPC 数据不会给车头相对角续期。当前没有独立的 `0x301` 数据源时，六轮跟随保持停机。
+与[云台工程](../gimbal/) 配套的 CAN3 协议和状态变量见[云台说明](../gimbal/README.md)。IMU 帧与 MiniPC 数据不会给车头相对角续期。当前没有独立的 `0x301` 数据源时，六轮仍可平移，只是不转向。
 
 ## 1　接线与构建
 
-六台 C620 接 CAN1（PD0 RX、PD1 TX），拨弹盘 M3508 与 Yaw、Pitch GM6020 接 CAN2（PB5 RX、PB6 TX），VT13 接 UART7（PE7 RX），云台板接 CAN3（PD12 RX、PD13 TX）。EmberProbe 选择 `build/can1-yaw3/WHU_2027_Heavy_Chassis_CAN1_YAW3.elf`，同目录有对应的 BIN 和 HEX。
+六台 C620 接 CAN1（PD0 RX、PD1 TX），拨弹盘 M3508 与 Yaw、Pitch GM6020 接 CAN2（PB5 RX、PB6 TX），VT13 接 UART7（PE7 RX），云台板接 CAN3（PD12 RX、PD13 TX），舵机控制线接 PE13（TIM1_CH3，50 Hz，脉宽 500~2500 µs，调试变量 `g_servo_pulse_us`）。编译产物统一放在 `build/` 下，按版本分文件夹并区分命名（同目录生成 `.elf`、`.hex`、`.bin`，EmberProbe 选择对应的 `.elf`）：
 
-从本目录打开 PowerShell。脚本会优先使用本机 MSYS2 的 UCRT64 编译器和 GNU Make，不烧录。
+| 版本 | 编译指令（在本目录 PowerShell 执行） | 产物目录与固件名 | 说明 |
+| --- | --- | --- | --- |
+| 默认版 | `.\build.cmd default test`（或 `.\build.cmd` 只编译） | `build/default/WHU_2027_Heavy_Chassis_Default.elf` | CAN1 六轮、CAN2 机构上电锁位、CAN3 云台 |
+| CAN2 只读监视版 | `.\build.cmd monitor test`（或 `.\build.cmd monitor` 只编译） | `build/can2_monitor/WHU_2027_Heavy_Chassis_CAN2_Monitor.elf` | CAN2 只收反馈不下发指令，用于核对机构电机 ID |
 
-```powershell
-.\build.cmd 1 test
+`test` 参数表示编译前先跑 PC 端测试；不带 `test` 则只编译固件。脚本会优先使用本机 MSYS2 的 UCRT64 编译器和 GNU Make，不烧录。
+
+在 **Git Bash**（本目录下）可以这样编译（`cmd` 后写 `//c` 避免 `/c` 被转换成盘符路径）：
+
+```bash
+# 方式一：调用 build.cmd
+cmd //c "build.cmd default test"   # 默认版测试 + 编译
+cmd //c "build.cmd monitor test"   # CAN2 只读监视版测试 + 编译
+
+# 方式二：直接 make
+make test && make board-chassis -j8                                          # 默认版
+make test CAN2_MONITOR_ONLY=1 && make board-chassis -j8 CAN2_MONITOR_ONLY=1   # CAN2 只读监视版
+# 只编译不跑 PC 测试时，去掉 make test 部分即可
 ```
-
-直接运行 `.\build.cmd` 只编译默认固件。已配置工具链时也可以执行 `make test` 和 `make board-chassis -j8`。若将云台板改接 CAN2，显式运行 `.\build.cmd 1 test 2`，此版本会关闭机构控制。
 
 | CAN1 设备 | 电调 ID | 反馈帧 | 电流指令帧 |
 | --- | --- | --- | --- |
@@ -26,7 +38,7 @@
 
 三路 CAN 均使用经典 CAN、1 Mbit/s、标准帧、8 字节。两组电流帧由同一个任务发送。CAN1 的 `0x205`、`0x206` 为中轮反馈，云台相对角由 CAN3 的 `0x301` 提供。
 
-[CAN2 三台机构电机与 CAN3 IMU](./CAN2机构与云台IMU.md) 使用独立的反馈和控制状态。**默认版上电后，Yaw、Pitch 同时在线即锁住当前位置，无需写入调试命令。** 拨弹盘保持停机。ID 暂定为 1、2、3，未核对前请选文件名以 `_CAN2_MONITOR.elf` 结尾的 CAN2 只读版。
+[CAN2 三台机构电机与 CAN3 IMU](./CAN2机构与云台IMU.md) 使用独立的反馈和控制状态。**默认版上电后，Yaw、Pitch 同时在线即锁住当前位置，无需写入调试命令。** 拨弹盘保持停机。ID 暂定为 1、2、3，未核对前请选 `build/can2_monitor/WHU_2027_Heavy_Chassis_CAN2_Monitor.elf`（CAN2 只读版）。
 
 ## 2　USB 备用调试
 

@@ -29,7 +29,7 @@ float filterTranslation(float previous, float axis, float tau)
 }
 } // namespace
 
-// Control_Task 每 2 ms 调用。VT13 只提供平移和使能，旋转始终来自板间相对 YAW。
+// Control_Task 每 2 ms 调用。VT13 提供平移和使能；板间相对 YAW 只补充旋转，缺省时不转向。
 void chassis_app::ChassisInput::stepRadioFollow(bool stopRequested, uint32_t now)
 {
     if (stopRequested) {
@@ -38,7 +38,7 @@ void chassis_app::ChassisInput::stepRadioFollow(bool stopRequested, uint32_t now
         return;
     }
     if (!status_.armed) { return; }
-    if (!rc_seen_ || (status_.rc_enabled && !yaw_seen_)) {
+    if (!rc_seen_) {
         stop(State::Timeout);
         return;
     }
@@ -46,7 +46,7 @@ void chassis_app::ChassisInput::stepRadioFollow(bool stopRequested, uint32_t now
 
     const float vx = filterTranslation(status_.command.vx_mps, status_.rc_forward, kRcFilterX);
     const float vy = filterTranslation(status_.command.vy_mps, status_.rc_left, kRcFilterY);
-    status_.command = follow_.update(vx, vy, status_.yaw_deg);
+    status_.command = follow_.update(vx, vy, yaw_seen_ ? status_.yaw_deg : 0.0f);
     status_.active = true;
     publishVelocity(status_.command, now, kMaxRcRpm);
 }

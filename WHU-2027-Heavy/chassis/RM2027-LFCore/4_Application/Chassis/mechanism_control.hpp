@@ -37,6 +37,8 @@ struct MechanismStatus {
     bool feeder_done = false;
     float feeder_start_deg = 0, feeder_error_deg = 0;
     uint32_t feeder_elapsed_ms = 0;
+    uint32_t feeder_trigger_count = 0; // 扳机累计按下次数，奇偶决定连续送弹开关
+    bool feeder_trigger_on = false;
     FeederPid feeder_pid{}; // 本次动作锁存的参数，运行期间改暂存值不影响本次动作
 };
 
@@ -49,6 +51,7 @@ private:
     void stopFeeder(State reason);
     void stepGimbal(const FollowStatus& radio);
     void stepFeeder();
+    void stepTriggerFeeder();
     FDCAN_HandleTypeDef* bus_ = nullptr;
     MechanismBus motors_;
     MechanismStatus status_{};
@@ -57,11 +60,16 @@ private:
     uint32_t feeder_ms_ = 0, debug_sequence_ = 0, rc_errors_ = 0;
     uint32_t last_moving_ms_ = 0, progress_ms_ = 0, feeder_timeout_ms_ = 0;
     float progress_error_deg_ = 0;
+    uint32_t trigger_count_ = 0;
     bool radio_seen_ = false;
+    bool trigger_prev_ = false;
+    bool trigger_speed_active_ = false;
 };
 
 } // namespace chassis_app
 
 extern "C" volatile chassis_app::MechanismCommand g_mechanism_cmd;
 extern "C" volatile chassis_app::FeederPid g_feeder_pid;
+extern "C" volatile int16_t g_feeder_current_limit; // 调试用拨弹盘电流限幅，实时生效
+extern "C" volatile int32_t g_feeder_trigger_rpm; // 调试用扳机连续送弹目标转速，实时生效
 extern "C" chassis_app::MechanismStatus g_mechanism_status;

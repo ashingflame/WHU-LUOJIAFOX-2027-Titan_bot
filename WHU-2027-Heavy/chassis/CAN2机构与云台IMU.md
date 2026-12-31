@@ -11,11 +11,11 @@
 
 ## 先核对 CAN2 电机
 
-**ID 和方向尚未确认时，请先使用 [CAN2 只读固件](./build/can1-yaw3-can2-monitor/WHU_2027_Heavy_Chassis_CAN1_YAW3_CAN2_MONITOR.elf)。** 该版本对 CAN2 只收反馈，不下发任何电机组帧，即使写使能也不动作。CAN1 六轮仍按原逻辑运行。默认 `build.cmd` 和 VS Code 构建的是自动锁位版。使用工程工具链在 `chassis` 目录生成只读版可执行以下命令。
+**ID 和方向尚未确认时，请先使用 [CAN2 只读固件](./build/can2_monitor/WHU_2027_Heavy_Chassis_CAN2_Monitor.elf)。** 该版本对 CAN2 只收反馈，不下发任何电机组帧，即使写使能也不动作。CAN1 六轮仍按原逻辑运行。默认 `build.cmd` 和 VS Code 构建的是自动锁位版。使用工程工具链在 `chassis` 目录生成只读版可执行以下命令。
 
 ```powershell
-make test CAN2_MONITOR_ONLY=1
-make board-chassis -j8 CAN2_MONITOR_ONLY=1
+./build.cmd monitor test
+# 或：make test CAN2_MONITOR_ONLY=1 && make board-chassis -j8 CAN2_MONITOR_ONLY=1
 ```
 
 MC02 的 CAN2 使用 PB5 RX、PB6 TX，经典 CAN 1 Mbit/s。按以下暂定接线，在 EmberProbe 只读观察 `g_mechanism_scan`。下标为反馈 ID 减 `0x201`，每项提供 `frames`、`last_ms`、`encoder` 和原始 `rpm`。
@@ -96,6 +96,13 @@ GM6020 初调限幅为相对使能点 ±5°、目标角速度 ±20°/s、电压�
 调参只写入 `g_feeder_pid`，两环参数在下一次单步开始时一起读取。当前动作使用启动时的快照。探针可在不重烧固件的情况下更新参数，复位后恢复编译默认值。初调输入范围为 0 < Kp ≤ 100、0 ≤ Ki ≤ 1、0 ≤ Kd ≤ 20，非法值会拒绝本次请求。若启用积分，积分限幅设为各环输出上限的 20%。
 
 当输出轴误差绝对值不超过 0.5°、转子转速绝对值不超过 10 RPM，持续 60 ms 后撤销输出并标记 `feeder_done=1`。该标志在序号回 0 后清除。单次位移不超过 10° 时沿用 1 s 超时，较大位移采用 5 s 超时。每 400 ms 检查一次进展，若剩余误差大于 1° 且缩小不足 0.5°，按 `MotorFault` 停机。超时、手动停车或故障均不标记为到位。
+
+## VT13 扳机控制拨弹盘
+
+VT13 扳机键位于帧偏移 76 位（`bytes_[9]` bit4，1 为按下）。正常跟随（`mode=3`）且遥控有效时，每按一次扳机 `feeder_trigger_count` 加 1，奇偶作为开关：奇数开、偶数关。开启后速度环按 `g_feeder_trigger_rpm`（`int32`，默认取编译值 `kFeederTriggerRpm=200` 转子 RPM，可在 EmberProbe 中实时写入，限幅 ±1000，负值即反向，下一拍生效；标称方向仍由 `kFeeder.sign` 和接线决定，实测后修改 [mechanism_config.hpp](./RM2027-LFCore/4_Application/Chassis/mechanism_config.hpp)）连续转动。电流限幅由调试量 `g_feeder_current_limit`（`int16`，默认 1000，对应约 1.2 A）决定：可在 EmberProbe 中实时写入（取绝对值并限制在 ±16384 内），运行中下一拍即生效；两个送弹分支（扳机连续送弹和手动位置单步）共用该限幅。
+
+- 观察 `g_wheel_status.follow.rc_trigger`（当前扳机状态）、`g_mechanism_status.feeder_trigger_count` / `feeder_trigger_on`（计数与开关）。
+- 0 档、失联、故障或切换模式会停车并清零计数，需重新按扳机；`feeder_seq != 0` 的手动位置测试优先，同时清零扳机计数。
 
 ## 26 英雄和 LFCore 的核对结果
 

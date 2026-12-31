@@ -8,7 +8,8 @@
 
 在当前目录运行 `.\build.cmd test`，或在 VS Code 单独打开本目录，按 Ctrl+Shift+B。脚本先做 PC 测试，再执行模板的 `make board-gimbal -j8`，不烧录。两板共用 [shared](../shared/) 下的通信头文件。PC 联调用例另外使用 [底盘接收器](../chassis/RM2027-LFCore/4_Application/Chassis/imu_receiver.cpp) 和底盘测试桩。固件使用本目录内的原始 MC02 平台文件。
 
-- 产物位于 `build/board_gimbal/WHU_2027_Heavy_Gimbal.{elf,hex,bin}`。底盘使用另一份 ELF。
+- 产物直接位于 `build/WHU_2027_Heavy_Gimbal.{elf,hex,bin}`（在本目录执行 `.\build.cmd test` 先测试再编译，或 `.\build.cmd` 只编译）。底盘使用另一份 ELF。
+- 在 **Git Bash**（本目录下）编译：可执行 `cmd //c "build.cmd test"`（只编译用 `cmd //c "build.cmd"`，注意 `//c` 双斜杠防止路径转换）；也可直接运行 `make test && make board-gimbal -j8`（只编译则直接 `make board-gimbal -j8`）。
 - 附加调试配置指向云台 ELF。附加可能暂停 CPU，软件超时也随之暂停。当前验证仅覆盖 PC 和编译。
 - 查看云台 `g_gimbal_status` 的 `calibration`、`imu.valid`、`imu_errors`、`usb_rx`、`usb_bad`、`pc_sent`、`can_drops`、`command` 和 `wheels`。三路反馈均在线时 `wheels.online` 为 7。未完成配置时 `wheels.state` 为 `Unconfigured`。
 - 查看底盘 `g_gimbal_link.pc`、`g_gimbal_link.last_request`、`g_gimbal_link.failures` 和 `g_mechanism_status.imu`。入队计数只反映本板提交，收到有效数据以对端状态为准。

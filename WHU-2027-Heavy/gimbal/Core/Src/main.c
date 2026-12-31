@@ -37,6 +37,7 @@
 #else
 #include "app_gimbal.h"
 #endif
+#include "app_indicator.h"
 #include "remote_control.h"
 /* USER CODE END Includes */
 
@@ -158,6 +159,7 @@ int main(void)
   bspFdcanInitBus(&hfdcan1);
   bspFdcanInitBus(&hfdcan3);
 #endif
+  Indicator_Init();
   /* USER CODE END 2 */
 
   /* Call init function for freertos objects (in cmsis_os2.c) */

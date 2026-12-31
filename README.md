@@ -123,12 +123,28 @@ flowchart TD
 在 Windows 上准备 GNU Make、PC 端 G++ 和 Arm GNU 工具链。在本 README 所在目录运行以下命令，脚本会先执行 PC 测试，再构建对应固件，整个过程不烧录。
 
 ```powershell
-.\WHU-2027-Heavy\gimbal\build.cmd test       # 云台 MC02，原模板 board-gimbal 目标
-.\WHU-2027-Heavy\chassis\build.cmd 1 test    # 默认轮组 CAN1、机构 CAN2、云台 CAN3
-.\WHU-2027-Heavy\chassis\build.cmd 1 test 2  # 板间 CAN2 备选版，关闭三台机构电机
+.\WHU-2027-Heavy\gimbal\build.cmd test          # 云台：产物在 gimbal/build/WHU_2027_Heavy_Gimbal.*
+.\WHU-2027-Heavy\chassis\build.cmd default test   # 底盘默认版：产物在 chassis/build/default/WHU_2027_Heavy_Chassis_Default.*
+.\WHU-2027-Heavy\chassis\build.cmd monitor test   # 底盘 CAN2 只读监视版：产物在 chassis/build/can2_monitor/WHU_2027_Heavy_Chassis_CAN2_Monitor.*
 ```
 
-在 VS Code 中打开仓库根目录或 `WHU-2027-Heavy/chassis/`，按 `Ctrl+Shift+B` 默认测试并编译轮组 CAN1、云台 CAN3 版。EmberProbe 侧栏按工作区保存 ELF，当前应选 `chassis/build/can1-yaw3/WHU_2027_Heavy_Chassis_CAN1_YAW3.elf`。使用 DAP-LINK 通过 SWD 采样，板载 USB CDC 可作备用。开始前先读 [接线、变量和点动步骤](./WHU-2027-Heavy/chassis/EmberProbe调试.md)。
+在 **Git Bash** 中也可以通过 `cmd //c` 调用脚本（`//c` 的双斜杠是为了防止 Bash 把 `/c` 转换成盘符路径），或跳过脚本直接执行 `make`：
+
+```bash
+# 方式一：调用 build.cmd
+cmd //c "WHU-2027-Heavy\\gimbal\\build.cmd test"
+cmd //c "WHU-2027-Heavy\\chassis\\build.cmd default test"
+cmd //c "WHU-2027-Heavy\\chassis\\build.cmd monitor test"
+
+# 方式二：在对应目录直接用 make（不经过 build.cmd）
+cd WHU-2027-Heavy/chassis
+make test && make board-chassis -j8                                   # 底盘默认版
+make test CAN2_MONITOR_ONLY=1 && make board-chassis -j8 CAN2_MONITOR_ONLY=1  # 底盘 CAN2 只读监视版
+cd ../gimbal
+make test && make board-gimbal -j8                                    # 云台版
+```
+
+在 VS Code 中打开仓库根目录或 `WHU-2027-Heavy/chassis/`，按 `Ctrl+Shift+B` 默认测试并编译轮组 CAN1、云台 CAN3 版。EmberProbe 侧栏按工作区保存 ELF，默认版选 `chassis/build/default/WHU_2027_Heavy_Chassis_Default.elf`（CAN2 只读监视版选 `chassis/build/can2_monitor/WHU_2027_Heavy_Chassis_CAN2_Monitor.elf`）。使用 DAP-LINK 通过 SWD 采样，板载 USB CDC 可作备用。开始前先读 [接线、变量和点动步骤](./WHU-2027-Heavy/chassis/EmberProbe调试.md)。
 
 **当前固件用于架空调试。** 上电进入 VT13 跟随待机，遥控置 0 档并回中，松开 WASD，确认相对角有效后再切入 N 或 S。即使平移为零，底盘也会跟随偏转的云台。遥控数据和角度超时分别为 100 ms 和 50 ms。点动指令有效期为 1 秒。默认构建已禁用 90 秒轨迹和 10 秒轮轴同速测试，选择模式 5 或 6 会停车。闭环保持零速时仍可能输出电流。暂停 CPU 会中断软件保护计时，带动力时请勿单步或打断点。
 
