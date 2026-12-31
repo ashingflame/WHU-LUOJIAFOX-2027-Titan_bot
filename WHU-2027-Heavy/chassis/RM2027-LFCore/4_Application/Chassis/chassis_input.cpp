@@ -20,6 +20,7 @@ void ChassisInput::receiveRadio(const RadioCommand& rc, uint32_t now)
     status_.ch3 = rc.ch3;
     status_.rc_forward = rc.forward;
     status_.rc_left = rc.left;
+    status_.rc_dial = rc.dial;
     status_.rc_enabled = rc.enabled;
     status_.rc_neutral = rc.neutral;
     status_.rc_trigger = rc.trigger;

@@ -217,7 +217,7 @@ board-chassis: all
 
 # PC 验证使用工程本身的 PID、DJI 电机驱动、混控与任务单步入口。
 HOST_CXX ?= g++
-TEST_SRC := tests/test_wheels.cpp $(filter-out %/wheel_usb.cpp %/bsp_can.cpp %/dvc_ws2812.cpp %/app_indicator.cpp %/app_servo.cpp %/dvc_servo.cpp,$(CPP_SOURCES)) $(CRC_SRC)
+TEST_SRC := tests/test_wheels.cpp $(filter-out %/wheel_usb.cpp %/bsp_can.cpp %/dvc_ws2812.cpp %/app_indicator.cpp %/app_servo.cpp %/dvc_servo.cpp %/dvc_head_power.cpp,$(CPP_SOURCES)) $(CRC_SRC)
 .PHONY: test
 test: | $(BUILD_DIR)
 	@$(HOST_CXX) -std=c++14 -O2 -Wall -Wextra -Werror $(CHASSIS_DEFS) -Itests/stubs $(C_INCLUDES) $(TEST_SRC) -o $(BUILD_DIR)/test_wheels.exe
@@ -230,4 +230,7 @@ ifeq ($(WHEEL_CAN)-$(YAW_CAN)-$(CAN2_MONITOR_ONLY),1-3-0)
 	$(BUILD_DIR)/test_wheels.exe --mechanisms cancel
 	$(BUILD_DIR)/test_wheels.exe --mechanisms fault
 	$(BUILD_DIR)/test_wheels.exe --mechanisms feeder
+	$(BUILD_DIR)/test_wheels.exe --mechanisms slot
+	$(BUILD_DIR)/test_wheels.exe --mechanisms follow
+	$(BUILD_DIR)/test_wheels.exe --mechanisms headpower
 endif

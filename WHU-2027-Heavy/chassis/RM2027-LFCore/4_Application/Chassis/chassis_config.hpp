@@ -42,7 +42,7 @@ constexpr uint32_t kFeedbackTimeoutMs = 10;
 constexpr uint32_t kPulseMs = 1000;
 // 转子 RPM。调试与 VT13 分开限速，遥控的平移量程和混控后的轮速都受 kMaxRcRpm 限制。
 constexpr int kMaxDebugRpm = 2000;        // USB、DAP 单轮、混控及探针跟随
-constexpr int kMaxRcRpm = 1000;           // VT13 云台跟随
+constexpr int kMaxRcRpm = 3000;           // VT13 云台跟随
 constexpr int kMaxStepRpm = 10;           // 每次 2 ms，停机时直接归零
 constexpr float kMaxCurrentRaw = 3000.0f; // C620 指令单位，调试限幅
 constexpr uint8_t kStopTemperatureC = 70;

@@ -28,6 +28,7 @@ struct TrajectoryStatus {
 
 struct RadioCommand {
     float forward = 0, left = 0;  // 归一化到 [-1, 1]，已过死区
+    float dial = 0;               // VT13 拨轮，归一化到 [-1, 1]，已过死区，正负双向
     int16_t ch0 = 0, ch1 = 0, ch2 = 0, ch3 = 0;
     uint8_t mode = 0;
     bool enabled = false, neutral = false;
@@ -41,7 +42,7 @@ struct FollowStatus {
     bool armed = false, active = false, rc_enabled = false, rc_neutral = false;
     bool rc_trigger = false;
     uint32_t rc_age_ms = UINT32_MAX, yaw_age_ms = UINT32_MAX;
-    float rc_forward = 0, rc_left = 0, yaw_deg = 0;
+    float rc_forward = 0, rc_left = 0, rc_dial = 0, yaw_deg = 0;
     BodyVelocity command{}, measured{};
     // 累计有效输入和异常事件，含串口恢复和板间总线故障。
     uint32_t rc_frames = 0, rc_errors = 0;
@@ -86,3 +87,8 @@ bool initChassisIo();
 bool pollChassisIo(ChassisInput& input);
 
 } // namespace chassis_app
+
+// 调试用 VT13 平移杆量系数：乘在 [-1, 1] 归一化杆量上，实时生效，默认 1。
+extern "C" volatile float g_follow_scale;
+// 调试用 VT13 拨轮满偏对应的车体角速度（rad/s），实时生效，默认 1.0。
+extern "C" volatile float g_dial_yaw_rate;

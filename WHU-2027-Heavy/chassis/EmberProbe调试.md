@@ -37,6 +37,8 @@ CAN2 机构联调见 [拨弹盘、Yaw 和 Pitch](./CAN2机构与云台IMU.md)。
 | `follow.rc_errors`、`follow.yaw_errors` | 两路输入的异常次数，包括解析、DMA 或总线异常。断流另看两路年龄 |
 | `follow.yaw_can`、`follow.yaw_deg`、`follow.yaw_age_ms` | 板间接口、相对角与数据年龄。无有效数据时年龄为 `UINT32_MAX` |
 | `follow.armed`、`follow.active`、`follow.command.wz_rad_s` | 允许使能、正在跟随和角速度请求 |
+| `follow.rc_dial` | VT13 拨轮归一化值（−1～1），云台未进入 IMU 闭环时它是角速度来源 |
+| `g_mechanism_status.mode`、`yaw_relative_deg` | 云台控制模式：0 停止、1 编码器锁位（无 IMU）、2 IMU 闭环（有云台姿态）。`yaw_relative_deg` 是云台相对车头的 yaw 偏角，模式 2 下底盘用它跟随 |
 | `feedback.online` | 六轮在线为 63（0x3F）。最低位对应 ID 1，第 4 位对应 ID 5，掩码为 16 |
 | `bus_off`、`rx_lost`、`tx_failed` | 总线关闭标志为 0，接收丢失和发送失败计数应无持续增长 |
 | `output.state`、`output.active` | 状态和闭环使能掩码。右全向轮 ID 5 单轮为 16，左全向轮 ID 6 单轮为 32，整车为 63，退出后为 0 |
@@ -60,12 +62,22 @@ CAN2 机构联调见 [拨弹盘、Yaw 和 Pitch](./CAN2机构与云台IMU.md)。
 | 模式 | 转子转速限制 |
 | --- | --- |
 | 0 USB、1 单轮、2 混控、4 探针跟随 | 有效速度输入为 −2000～2000 RPM，超出范围拒绝并停车。混控后若有轮子超过 2000 RPM，六轮等比缩小 |
-| 3 VT13 云台跟随 | 摇杆满量程和混控后的六轮目标仍限于 ±1000 RPM |
+| 3 VT13 云台跟随 | 摇杆满量程和混控后的六轮目标限于 ±`kMaxRcRpm`（当前 3000 RPM） |
 | 5 定时轨迹、6 轮轴同速 | 默认禁用。切换到这两个模式会停车，提交启动序号将返回 `Invalid` |
 
 ### 舵机调试
 
 PE13 / TIM1_CH3 输出 50 Hz 舵机 PWM，总周期 20 ms（20000 µs），脉宽 500~2500 µs。目前没有输入映射，直接用铅笔图标把 `g_servo_pulse_us` 加入写入列表修改脉宽（单位 µs，超出范围按 500/2500 截断），默认 1500。舵机控制任务每 10 ms 把该值写入比较寄存器。
+
+### 平移杆量系数
+
+`g_follow_scale`（float，默认 0.5）乘在 VT13 归一化后的平移杆量（`[-1, 1]`）上，下一拍生效，不用重烧。例如 0.5 时满杆只给一半车体速度，2.0 时半杆就到最高速度。范围：负数按 0（等于松杆），超过 3 按 3，NaN 回退 1。满杆的轮速仍被 `kMaxRcRpm`（当前 3000 RPM，见 [chassis_config.hpp](./RM2027-LFCore/4_Application/Chassis/chassis_config.hpp)）限制，系数大于 1 只会让低杆量更快到顶，不会超过最高速度。后续接入底盘功率控制时，这里的量程与电流限幅会一起调整。
+
+`g_yaw_forward_deg`（float，默认 0）是实测标定量：云台正对车头时 yaw GM6020 的累计编码器角（`g_mechanism_status.feedback.yaw.travel_deg`）。底盘跟随云台的 `yaw_relative_deg = travel_deg − g_yaw_forward_deg`。云台进入 `GimbalMode::Imu` 前该值不影响控制。
+
+`g_dial_yaw_rate`（float，默认 1.0 rad/s）是 VT13 拨轮满偏对应的车体角速度，实时生效，上限 5 rad/s（跟随环角速度上限）。拨轮输出 `wz = −rc_dial × g_dial_yaw_rate`。
+
+`g_mechanism_status.head_power`（bool）是云台板 5V 供电使能的当前状态（PE9 / TIM1_CH1，0 或 100% 占空比）；`g_head_power_force`（int8，−1 自动 / 0 强制关 / 1 强制开）用于**台架**覆盖自动判定。自动逻辑：收到云台新的完整姿态组即上电，超过 500 ms 无新姿态组断电。
 
 ## 3　第一次点动右全向轮
 

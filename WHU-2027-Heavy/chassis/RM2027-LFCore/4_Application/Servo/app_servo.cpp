@@ -1,5 +1,7 @@
 #include "app_servo.h"
 #include "dvc_servo.hpp"
+#include "dvc_head_power.hpp"
+#include "mechanism_control.hpp"
 #include "tim.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -17,6 +19,7 @@ void servoTask(void*)
     for (;;) {
         vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(kPeriodMs));
         servo.setPulseUs(g_servo_pulse_us);
+        head_power.setEnabled(g_mechanism_status.head_power);
     }
 }
 } // namespace
@@ -29,6 +32,7 @@ void Servo_Init(void)
     MX_TIM1_Init();
     servo.init();
     servo.setPulseUs(g_servo_pulse_us);
+    head_power.init();
     xTaskCreateStatic(servoTask, "Servo", kStackWords, nullptr,
                       tskIDLE_PRIORITY + 1, task_stack, &task_tcb);
 }

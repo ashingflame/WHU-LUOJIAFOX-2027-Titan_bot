@@ -70,6 +70,12 @@ void MX_TIM1_Init(void)
   {
     Error_Handler();
   }
+  /* 云台板 5V 供电使能：PE9 / TIM1_CH1，占空比 0 或 100% */
+  sConfigOC.Pulse = 0;
+  if (HAL_TIM_PWM_ConfigChannel(&htim1, &sConfigOC, TIM_CHANNEL_1) != HAL_OK)
+  {
+    Error_Handler();
+  }
   sBreakDeadTimeConfig.OffStateRunMode = TIM_OSSR_DISABLE;
   sBreakDeadTimeConfig.OffStateIDLEMode = TIM_OSSI_DISABLE;
   sBreakDeadTimeConfig.LockLevel = TIM_LOCKLEVEL_OFF;
@@ -231,9 +237,10 @@ void HAL_TIM_MspPostInit(TIM_HandleTypeDef* timHandle)
 
     __HAL_RCC_GPIOE_CLK_ENABLE();
     /**TIM1 GPIO Configuration
+    PE9      ------> TIM1_CH1
     PE13     ------> TIM1_CH3
     */
-    GPIO_InitStruct.Pin = SERVO__PWM_Pin;
+    GPIO_InitStruct.Pin = SERVO__PWM_Pin|HEAD_POWER_Pin;
     GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
     GPIO_InitStruct.Pull = GPIO_NOPULL;
     GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
@@ -301,9 +308,10 @@ void HAL_TIM_PWM_MspDeInit(TIM_HandleTypeDef* tim_pwmHandle)
     __HAL_RCC_TIM1_CLK_DISABLE();
 
     /**TIM1 GPIO Configuration
+    PE9      ------> TIM1_CH1
     PE13     ------> TIM1_CH3
     */
-    HAL_GPIO_DeInit(SERVO__PWM_GPIO_Port, SERVO__PWM_Pin);
+    HAL_GPIO_DeInit(SERVO__PWM_GPIO_Port, SERVO__PWM_Pin|HEAD_POWER_Pin);
 
   /* USER CODE BEGIN TIM1_MspDeInit 1 */
 

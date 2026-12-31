@@ -19,6 +19,7 @@ $(CORE_DIR)/2_Device/Motor/dvc_motor.cpp \
 $(CORE_DIR)/2_Device/Motor/dvc_dji_motor.cpp \
 $(CORE_DIR)/2_Device/WS2812/dvc_ws2812.cpp \
 $(CORE_DIR)/2_Device/Servo/dvc_servo.cpp \
+$(CORE_DIR)/2_Device/HeadPower/dvc_head_power.cpp \
 $(CORE_DIR)/4_Application/Indicator/app_indicator.cpp \
 $(CORE_DIR)/4_Application/Servo/app_servo.cpp \
 $(wildcard $(CORE_DIR)/4_Application/Chassis/*.cpp)

@@ -63,6 +63,8 @@ void Error_Handler(void);
 #define BUZZER__PWM_GPIO_Port GPIOB
 #define SERVO__PWM_Pin GPIO_PIN_13
 #define SERVO__PWM_GPIO_Port GPIOE
+#define HEAD_POWER_Pin GPIO_PIN_9
+#define HEAD_POWER_GPIO_Port GPIOE
 #define ACCEL_CS_Pin GPIO_PIN_0
 #define ACCEL_CS_GPIO_Port GPIOC
 #define GYRO_CS_Pin GPIO_PIN_3

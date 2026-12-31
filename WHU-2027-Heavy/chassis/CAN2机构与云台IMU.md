@@ -73,15 +73,22 @@ bool sendGimbalImu(FDCAN_HandleTypeDef* bus, float yaw_deg, float yaw_rad_s,
 | `mode=1` | 编码器锁位。首次上电锁位、手动使能时无 IMU、完整帧组超时 50 ms、数据非法或 CAN3 故障时，锁定切换瞬间的两轴编码器位置。后续保持这一目标，不随扰动重置 |
 | `mode=2` | IMU 稳定。切入时以当前姿态为目标，清除旧积分。正常 VT13 跟随已使能且右杆先回中后，ch0 调 Yaw、ch1 调 Pitch。右杆死区 ±200。右杆不改变六轮的平移或跟随算法 |
 | `yaw / pitch` | `target_deg` 在锁位模式是本地累计角，在 IMU 模式是姿态角。另外提供角误差、速度目标和电压指令 |
+| `yaw_relative_deg` | 云台相对车头的 yaw 偏角（+ 为逆时针）= `feedback.yaw.travel_deg − g_yaw_forward_deg`，经 ±180° 归一化。`g_yaw_forward_deg` 是实测后填入的"云台正对车头"编码器累计角，默认 0；底盘跟随云台时用它做 PID 输入 |
 | `feeder_cdeg / feeder_seq` | 空载相对角测试，默认 18000 对应 M3508 减速箱输出轴正转 180°。允许非零位移 ±180° 以内。仅响应一次 0→1，回 0 可中止，保持 1 不会重复动作。上电不运行拨盘 |
 
-GM6020 初调限幅为相对使能点 ±5°、目标角速度 ±20°/s、电压指令 ±1000。该范围只限制相对行程，无法识别机械端点。拨盘限幅为 ±200 转子 RPM、±1000 电流原始值。电机反馈超过 10 ms、过温或 C620 报错会停止对应控制。任一 GM6020 异常会同时释放两轴。CAN2 故障撤销三台输出，驱动尽力发送零帧。总线已断时无法保证指令到达。
+GM6020 行程保护为相对使能位置 ±30°（`kGimbalTravelLimitDeg`，使能瞬间捕获），超出即判 `MotorFault` 并停两轴，需显式 0→1 重新使能；目标角速度 ±20°/s，电压指令 ±1000。该范围只限制相对行程，无法识别机械端点。注意此"使能位置"仅用于行程保护，不是"云台正对车头"的参考（后者是 `g_yaw_forward_deg`）。拨盘单格定位限速 ±`g_feeder_slot_rpm`（默认 2000 转子 RPM）。电机反馈超过 10 ms、过温或 C620 报错会停止对应控制。任一 GM6020 异常会同时释放两轴。CAN2 故障撤销三台输出，驱动尽力发送零帧。总线已断时无法保证指令到达。
+
+## 云台板 5V 供电使能
+
+云台板的 5V 由底盘板 **PE9 / TIM1_CH1** 控制：PWM1 模式沿用 50 Hz 时基，`CCR1 = 0` 输出 0 V，`CCR1 = ARR+1 = 20000` 输出恒定高电平（100% 占空比）。上电时先把比较值清零再启动通道，避免毛刺。
+
+判定"云台已接上"用云台板发来的姿态帧：`g_mechanism_status.imu.frames` 每增加 1（一组完整 0x002/0x004/0x302，且不是上电锁位丢弃的那一组）就刷新时间戳并上电；超过 `kHeadPowerHoldMs = 500 ms` 没有新姿态组就断开 5V。状态写在 `g_mechanism_status.head_power`（bool），实际写比较寄存器的是舵机 10 ms 任务（[app_servo.cpp](./RM2027-LFCore/4_Application/Servo/app_servo.cpp)）调用 [dvc_head_power.cpp](./RM2027-LFCore/2_Device/HeadPower/dvc_head_power.cpp)。调试可写 `g_head_power_force`（`int8`，−1 自动、0 强制关、1 强制开）。
 
 ## 拨弹盘单槽与在线调参
 
 拨盘有 8 个等分槽，每槽为 45°。22 齿小齿轮带动 88 齿大齿轮，因此单槽对应 M3508 减速箱输出轴 180°。外啮合使两轴转向相反，实物正方向待核对。按 P19 原装减速比 3591/187，转子单步约为 3456.58°。代码使用累计角度，不把 180° 归一化为 −180°。每次以当时反馈为起点，不重复乘外部齿比。
 
-上电后拨盘只预置目标。已确认电机 ID、机械间隙和方向，且机构空载、其他轴有支撑后，才能做实机调试。保留 200 转子 RPM 和 1000 原始电流限幅。单槽理论匀速用时约 2.88 s，实际用时取决于加减速和负载。
+上电后拨盘只预置目标。已确认电机 ID、机械间隙和方向，且机构空载、其他轴有支撑后，才能做实机调试。电流输出按 DJI 满量程（±16384）。单槽理论匀速用时约 2.88 s，实际用时取决于加减速和负载。
 
 | EmberProbe 变量 | 含义 |
 | --- | --- |
@@ -99,9 +106,12 @@ GM6020 初调限幅为相对使能点 ±5°、目标角速度 ±20°/s、电压�
 
 ## VT13 扳机控制拨弹盘
 
-VT13 扳机键位于帧偏移 76 位（`bytes_[9]` bit4，1 为按下）。正常跟随（`mode=3`）且遥控有效时，每按一次扳机 `feeder_trigger_count` 加 1，奇偶作为开关：奇数开、偶数关。开启后速度环按 `g_feeder_trigger_rpm`（`int32`，默认取编译值 `kFeederTriggerRpm=200` 转子 RPM，可在 EmberProbe 中实时写入，限幅 ±1000，负值即反向，下一拍生效；标称方向仍由 `kFeeder.sign` 和接线决定，实测后修改 [mechanism_config.hpp](./RM2027-LFCore/4_Application/Chassis/mechanism_config.hpp)）连续转动。电流限幅由调试量 `g_feeder_current_limit`（`int16`，默认 1000，对应约 1.2 A）决定：可在 EmberProbe 中实时写入（取绝对值并限制在 ±16384 内），运行中下一拍即生效；两个送弹分支（扳机连续送弹和手动位置单步）共用该限幅。
+VT13 扳机键位于帧偏移 76 位（`bytes_[9]` bit4，1 为按下）。正常跟随（`mode=3`）且遥控有效时，每按一次扳机 `feeder_trigger_count` 加 1，奇偶作为开关：奇数开、偶数关。开启后按位置环逐格走位，每格正方向 `kFeederStepCdeg`（输出轴 180° = 拨盘 45°，8 格一圈）：走到目标后停留 `kFeederSlotPauseMs=100 ms` 再自动走下一格，位置环限速 `g_feeder_slot_rpm`（`int32`，默认 `kFeederSlotRpm=2000` 转子 RPM，可在 EmberProbe 中实时写入，限幅 ±8000），速度环按 DJI M3508 满量程（±16384，约 ±20 A）饱和。
 
-- 观察 `g_wheel_status.follow.rc_trigger`（当前扳机状态）、`g_mechanism_status.feeder_trigger_count` / `feeder_trigger_on`（计数与开关）。
+- 单格到位判据：输出轴误差 ≤ 0.5° 且转子 |rpm| ≤ `kFeederSlotStopRpm=60` 持续 60 ms；进入容差后位置环目标置 0（不再顶着追静差），否则静摩擦会让转速在 ±20 RPM 抖动、判据永不成立。单格移动超过 `kFeederSlotTimeoutMs=2000 ms` 判 `Timeout`。
+- 关闭扳机不中途停车：走完当前这一格后进入保持（位置环继续锁住目标），再按一次扳机从保持位置继续走下一格。要中途停下请切 0 档 / 松开遥控 / USB STOP，这些会直接撤销输出并清零计数。
+- 堵转保护：每格启动宽限 `kFeederStallGraceMs=200 ms`，之后若 |rpm| < 30 且电流指令 ≥ 4000（约 4.9 A）持续 `kFeederStallMs=300 ms`，按 `MotorFault` 停机并自动关掉扳机（计数清零），需再按一次扳机才重新起转。
+- 观察 `g_mechanism_status.feeder_trigger_count` / `feeder_trigger_on`、`feeder_slot_count`（本次已完成的格数）、`feeder_holding`（保持中）、`feeder_stalled` / `feeder_stall_count`（堵转）以及 `feeder_target_deg` / `feeder_error_deg`。
 - 0 档、失联、故障或切换模式会停车并清零计数，需重新按扳机；`feeder_seq != 0` 的手动位置测试优先，同时清零扳机计数。
 
 ## 26 英雄和 LFCore 的核对结果

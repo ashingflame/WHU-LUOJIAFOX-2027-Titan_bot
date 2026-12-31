@@ -34,6 +34,9 @@ bool Vt13Receiver::decode(RadioCommand& command)
     const uint8_t keys = b[17];
     // 扳机键在帧偏移 76 位（byte9 bit4）；键盘为偏移 136 的 16 位。
     command.trigger = (b[9] & 0x10U) != 0U;
+    // 拨轮在帧偏移 65 位（payload bit 49），11 位，中心 1024，可正可负。
+    const int dial = int(((b[8] >> 1) | (b[9] << 7)) & 0x7ff) - 1024;
+    command.dial = normalized(dial);
     if (command.mode == 3 || (b[7] & 0x40)) { return false; } // 非法档或暂停，必须重新解锁
     command.enabled = command.mode != 0;
     // W+S 或 A+D 运行时抵消，但切档时松开其中一个会突然起步。

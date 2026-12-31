@@ -11,6 +11,8 @@ using namespace chassis_app;
 
 extern "C" {
 WheelStatus g_wheel_status{};
+volatile float g_follow_scale = 0.5f;
+volatile float g_dial_yaw_rate = 1.0f;
 }
 
 namespace {
@@ -26,6 +28,29 @@ float filterTranslation(float previous, float axis, float tau)
 {
     if (axis == 0) { return 0.0f; }
     return (tau * previous + kDt * axis * kRcMaxMps) / (tau + kDt);
+}
+
+// 调试窗口写入的杆量系数：NaN 回退默认，负数按 0，上限 kMaxFollowScale。
+float followScale()
+{
+    constexpr float kMaxFollowScale = 3.0f;
+    const float scale = g_follow_scale;
+    if (scale != scale) { return 1.0f; }
+    if (scale < 0.0f) { return 0.0f; }
+    return scale > kMaxFollowScale ? kMaxFollowScale : scale;
+}
+
+// 拨轮归一化量直接作为车体角速度，正负双向，限制在跟随环的角速度上限内。
+// 实车拨轮正拨时车体应顺时针，与车体逆时针为正相反，这里取负号。
+float dialYawRate(float dial)
+{
+    float scale = g_dial_yaw_rate;
+    if (scale != scale) { scale = 1.0f; }  // NaN 回退默认
+    if (scale < 0.0f) { scale = -scale; }
+    if (scale > kFollowMaxYawRate) { scale = kFollowMaxYawRate; }
+    const float rate = -dial * scale;
+    return rate > kFollowMaxYawRate ? kFollowMaxYawRate
+         : (rate < -kFollowMaxYawRate ? -kFollowMaxYawRate : rate);
 }
 } // namespace
 
@@ -44,9 +69,15 @@ void chassis_app::ChassisInput::stepRadioFollow(bool stopRequested, uint32_t now
     }
     if (!status_.rc_enabled) { return; }
 
-    const float vx = filterTranslation(status_.command.vx_mps, status_.rc_forward, kRcFilterX);
-    const float vy = filterTranslation(status_.command.vy_mps, status_.rc_left, kRcFilterY);
-    status_.command = follow_.update(vx, vy, yaw_seen_ ? status_.yaw_deg : 0.0f);
+    const float scale = followScale();
+    const float vx = filterTranslation(status_.command.vx_mps, status_.rc_forward * scale, kRcFilterX);
+    const float vy = filterTranslation(status_.command.vy_mps, status_.rc_left * scale, kRcFilterY);
+    // 转向来源优先级：板间 0x301 相对角 > 云台 IMU 闭环时的 yaw 编码器相对角 > VT13 拨轮直给角速度。
+    // 云台没进入 IMU 模式（未装头或未使能）时用拨轮，正负双向。
+    const bool imuFollow = g_mechanism_status.mode == GimbalMode::Imu;
+    const float yawDeg = yaw_seen_ ? status_.yaw_deg : g_mechanism_status.yaw_relative_deg;
+    status_.command = follow_.update(vx, vy, yawDeg);
+    if (!yaw_seen_ && !imuFollow) { status_.command.wz_rad_s = dialYawRate(status_.rc_dial); }
     status_.active = true;
     publishVelocity(status_.command, now, kMaxRcRpm);
 }

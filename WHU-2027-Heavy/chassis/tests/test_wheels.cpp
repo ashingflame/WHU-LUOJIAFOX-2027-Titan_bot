@@ -568,6 +568,12 @@ static void yawFrame(int cdeg = 0, bool valid = true)
     linkFrame(HEAVY_YAW_CAN_ID, data);
 }
 
+// VT13 期望轮速以 1000 RPM 为基数，按当前 kMaxRcRpm 上限换算。
+static int rcRpm(int rpm)
+{
+    return int(std::lround(rpm * (double(kMaxRcRpm) / 1000.0)));
+}
+
 static void enableFollow(int mode = 1)
 {
     radio(0);
@@ -639,7 +645,7 @@ static void testMechanisms(const char* scenario)
         run();
         for (int i = 0; i < 8; ++i) {
             if (i != f && i != y && i != p) { assert(mechanismSent[i] == 0); }
-            assert(std::abs(int(mechanismSent[i])) <= 1000);
+            assert(std::abs(int(mechanismSent[i])) <= (i == f ? DJI_M3508_MAX_COMMAND : kGimbalVoltageLimit));
         }
     };
     const auto imu = [](float yaw, float pitch, float rateY = 0, float rateP = 0) {
@@ -671,7 +677,7 @@ static void testMechanisms(const char* scenario)
             counts += delta;
             motor(fId, counts & 8191, rpm);
             step(-1, -1, -1);
-            assert(std::fabs(s.feeder_target_rpm) <= 200 && std::abs(int(mechanismSent[f])) <= 1000);
+            assert(std::fabs(s.feeder_target_rpm) <= 200 && std::abs(int(mechanismSent[f])) <= DJI_M3508_MAX_COMMAND);
         };
         sample();
         assert(cmd.feeder_cdeg == 18000 && cmd.feeder_seq == 0 && !mechanismFrames[0]);
@@ -744,6 +750,143 @@ static void testMechanisms(const char* scenario)
         sample();
         assert(s.feeder_state == State::Stop && !s.feeder_done && !mechanismSent[f]);
         std::puts("PASS feeder: command/PID validation, stall, hard timeout, feedback loss and USB STOP");
+        return;
+    }
+    if (std::strcmp(scenario, "slot") == 0) {
+        // 扳机逐格定位：每格 180° 输出轴，到位停留 100 ms 后自动下一格；关闭后走完当前格并保持。
+        cmd.gimbal_enable = 0;
+        enableFollow();
+        int counts = 2000;
+        const auto tick = [&](int delta, int rpm, int trigger = 0) {
+            counts += delta;
+            motor(fId, counts & 8191, rpm);
+            radio(1, 0, 0, 0, false, 0, 0, 0, 0, trigger);
+            step(-1, -1, -1);
+        };
+        tick(0, 0);
+        assert(s.feedback.feeder.online && s.feeder_state == State::Stop && !s.feeder_trigger_on);
+        const float base = s.feedback.feeder.travel_deg;
+        constexpr int slotCounts = 78656; // 180° 输出轴对应的编码器增量
+        tick(0, 0, 1);
+        assert(s.feeder_trigger_on && s.feeder_trigger_count == 1);
+        tick(0, 0, 1);
+        assert(s.feeder_state == State::Running);
+        assert(std::fabs(s.feeder_target_deg - (base + 180.0f)) < 0.01f);
+        for (int left = slotCounts; left > 0; left -= 300) { tick(left > 300 ? 300 : left, 2000, 1); }
+        // 贴住目标后静摩擦抖动 ±20 rpm 不应拖到超时。
+        for (unsigned i = 0; i < (kFeederSettleMs + 20) / kPeriodMs; ++i) {
+            tick(0, (i & 1U) ? 20 : -20, 1);
+        }
+        assert(s.feeder_slot_count == 1 && s.feeder_state == State::Running);
+        assert(std::fabs(s.feedback.feeder.travel_deg - (base + 180.0f)) < 0.5f);
+        for (unsigned i = 0; i < (kFeederSlotPauseMs + 20) / kPeriodMs; ++i) { tick(0, 0, 1); }
+        assert(std::fabs(s.feeder_target_deg - (base + 360.0f)) < 0.01f);
+        // 关闭扳机：当前格走完才停，之后保持当前目标位置。
+        tick(0, 0, 0);
+        tick(0, 0, 1);
+        tick(0, 0, 1);
+        assert(!s.feeder_trigger_on && s.feeder_state == State::Running);
+        for (int left = slotCounts; left > 0; left -= 300) { tick(left > 300 ? 300 : left, 2000, 0); }
+        for (unsigned i = 0; i < (kFeederSettleMs + 20) / kPeriodMs; ++i) { tick(0, 0, 0); }
+        assert(s.feeder_slot_count == 2 && s.feeder_holding && s.feeder_state == State::Running);
+        assert(std::fabs(s.feeder_target_deg - (base + 360.0f)) < 0.01f);
+        // 重新打开：从保持位置继续下一格。
+        tick(0, 0, 0);
+        tick(0, 0, 1);
+        tick(0, 0, 1);
+        assert(s.feeder_trigger_on && std::fabs(s.feeder_target_deg - (base + 540.0f)) < 0.01f);
+        // 转不动但电流顶满：宽限 200 ms 后再持续 300 ms 判堵转并关掉扳机。
+        for (unsigned i = 0; i < (kFeederStallGraceMs + kFeederStallMs + 40) / kPeriodMs; ++i) {
+            tick(0, 0, 1);
+        }
+        tick(0, 0, 1);
+        assert(s.feeder_stall_count == 1 && s.feeder_stalled);
+        assert(!s.feeder_trigger_on && s.feeder_state == State::MotorFault && !mechanismSent[f]);
+        tick(0, 0, 1);
+        // 停机后 Trigger 计数已清零，但终态不能被 Stop 覆盖。
+        assert(s.feeder_state == State::MotorFault && !mechanismSent[f]);
+        std::puts("PASS VT13 trigger: slot indexing, pause, hold on stop and stall guard");
+        return;
+    }
+    if (std::strcmp(scenario, "follow") == 0) {
+        // 云台未进入 IMU 闭环时底盘转向由 VT13 拨轮直接给角速度；进入 IMU 后用 yaw 编码器
+        // 相对角做跟随 PID；板间 0x301 相对角有效时优先于两者。
+        const auto tick = [&](int yawEnc, int dial, bool imuOn) {
+            if (imuOn) { imu(0, 0); }
+            radio(1, 0, 0, 0, false, 0, dial);
+            step(yawEnc, 80, 8190);
+        };
+        radio(0);
+        step();
+        assert(g_wheel_status.follow.armed);
+        assert(g_dial_yaw_rate == 1.0f);
+        // 0 档那拍机构输出被撤销；等遥控回到使能态后显式 0→1 才重新使能。
+        tick(8190, 0, false);
+        assert(g_wheel_status.follow.active);
+        cmd.gimbal_enable = 0;
+        tick(8190, 0, false);
+        cmd.gimbal_enable = 1;
+        tick(8190, 0, false);
+        assert(s.mode == GimbalMode::EncoderHold);
+        assert(s.yaw_relative_deg == 0 && g_wheel_status.follow.command.wz_rad_s == 0);
+        tick(8190, 660, false); // 拨轮正拨 → 车体顺时针（角速度为负）
+        assert(std::fabs(g_wheel_status.follow.command.wz_rad_s + g_dial_yaw_rate) < 1e-4f);
+        tick(8190, -660, false); // 反向
+        assert(std::fabs(g_wheel_status.follow.command.wz_rad_s - g_dial_yaw_rate) < 1e-4f);
+        tick(8190, 300, false); // 死区内不转
+        assert(g_wheel_status.follow.command.wz_rad_s == 0);
+        // 拨轮比例可调：改 g_dial_yaw_rate 立即生效。
+        g_dial_yaw_rate = 1.5f;
+        tick(8190, 660, false);
+        assert(std::fabs(g_wheel_status.follow.command.wz_rad_s + 1.5f) < 1e-4f);
+        g_dial_yaw_rate = 1.0f;
+        // 云台进入 IMU 闭环：拨轮失效，改用 yaw 编码器相对角。
+        imu(0, 0);
+        step();
+        assert(s.mode == GimbalMode::Imu && g_wheel_status.follow.active);
+        tick(8190, 660, true);
+        assert(std::fabs(s.yaw_relative_deg) < 0.01f);
+        assert(std::fabs(g_wheel_status.follow.command.wz_rad_s) < 1e-4f);
+        // yaw 相对机械零点 +10°：PID 输出正角速度，底盘逆时针追赶。
+        const int yawTen = (8190 + int(10 * 8192 / 360)) & 8191;
+        tick(yawTen, 660, true); // 拨轮被忽略
+        assert(std::fabs(s.yaw_relative_deg - 10.0f) < 0.1f);
+        tick(yawTen, 660, true);
+        tick(yawTen, 660, true);
+        assert(g_wheel_status.follow.command.wz_rad_s > 1.9f &&
+               g_wheel_status.follow.command.wz_rad_s < 2.1f);
+        // 0x301 相对角到达后优先于编码器与拨轮。
+        yawFrame(0);
+        tick(yawTen, 660, true);
+        yawFrame(0);
+        step(yawTen, 80, 8190);
+        assert(g_wheel_status.follow.command.wz_rad_s == 0);
+        std::puts("PASS yaw source: dial without IMU, encoder follow with IMU, 0x301 priority");
+        return;
+    }
+    if (std::strcmp(scenario, "headpower") == 0) {
+        // 云台板 5V 供电：无姿态帧断电，收到姿态帧上电，断流超过 hold 时间断电，可强制覆盖。
+        cmd.gimbal_enable = 0;   // 去掉上电锁位那一拍的 IMU 丢弃
+        step();
+        assert(!s.head_power);
+        imu(10, 5);
+        step();
+        assert(s.head_power);
+        for (unsigned i = 0; i < (kHeadPowerHoldMs - 4 * kPeriodMs) / kPeriodMs; ++i) { step(-1); }
+        assert(s.head_power);   // 仍在保持窗口内
+        for (unsigned i = 0; i < 8; ++i) { step(-1); }
+        assert(!s.head_power);  // 超过保持时间断电
+        g_head_power_force = 1;
+        step(-1);
+        assert(s.head_power);
+        g_head_power_force = 0;
+        imu(10, 5);
+        step();
+        assert(!s.head_power);
+        g_head_power_force = -1;
+        step();
+        assert(s.head_power && s.feedback.yaw.online);
+        std::puts("PASS head power follows gimbal attitude frames with hold and force override");
         return;
     }
     if (std::strcmp(scenario, "early-imu") == 0) {
@@ -932,7 +1075,8 @@ static void testMechanisms(const char* scenario)
     step();
     cmd.gimbal_enable = 1;
     step();
-    step(150);
+    // 使能后云台相对使能位置转过超过 kGimbalTravelLimitDeg（GM6020 一圈 8192）。
+    step((8190 + int(kGimbalTravelLimitDeg * 8192.0f / 360.0f) + 100) & 8191);
     assert(s.gimbal_state == State::MotorFault && !mechanismSent[y] && !mechanismSent[p]);
     std::puts("PASS feedback timeout, overheat, C620 error and travel limit require explicit reset");
 
@@ -996,7 +1140,7 @@ static void testMechanisms(const char* scenario)
     assert(s.mode == GimbalMode::Off);
     std::puts("PASS VT13 centered right stick interlock, independent relative yaw, RC and USB stop");
 
-    // VT13 扳机：每按一次计数 +1，奇偶控制拨弹盘低速连续转动。
+    // VT13 扳机：每按一次计数 +1，奇偶控制逐格定位送弹开关。
     cmd.gimbal_enable = 0;
     enableFollow();
     step();
@@ -1005,7 +1149,7 @@ static void testMechanisms(const char* scenario)
     step();
     assert(g_wheel_status.follow.rc_trigger && s.feeder_trigger_count == 1 && s.feeder_trigger_on);
     step();
-    assert(s.feeder_state == State::Running && s.feeder_target_rpm == kFeederTriggerRpm);
+    assert(s.feeder_state == State::Running && s.feeder_target_deg > 100.0f);
     assert(mechanismSent[f] > 0);
     radio(1, 0, 0, 0, false, 0, 0, 0, 0, 1);
     step();
@@ -1017,11 +1161,12 @@ static void testMechanisms(const char* scenario)
     step();
     assert(s.feeder_trigger_count == 2 && !s.feeder_trigger_on);
     step();
-    assert(s.feeder_state == State::Stop && mechanismSent[f] == 0);
+    // 关闭后不中途停车，继续走完当前这一格。
+    assert(s.feeder_state == State::Running && mechanismSent[f] > 0);
     radio(0);
     step();
     assert(s.feeder_trigger_count == 0 && !s.feeder_trigger_on);
-    std::puts("PASS VT13 trigger toggles feeder speed on/off and resets on stop");
+    std::puts("PASS VT13 trigger toggles feeder slot indexing on/off and resets on stop");
 
     cmd.gimbal_enable = 0;
     enableFollow();
@@ -1045,6 +1190,7 @@ static void testRadioStartup()
 {
     const auto& s = g_wheel_status;
     const auto& f = s.follow;
+    g_follow_scale = 1.0f; // 杆量系数单独测试，其余用例按 1:1 校验量程
     assert(f.rc_frames == 0 && f.rc_errors == 0 && f.yaw_frames == 0);
     radio(1, 660);
     run();
@@ -1071,7 +1217,7 @@ static void testRadioStartup()
             assert(f.active && f.armed && s.output.active == kAllWheels);
             assert(s.output.state == State::Running && f.rc_age_ms < 10 && f.yaw_age_ms < 10);
             for (int i = 0; i < 6; ++i) {
-                assert(std::abs(int(s.output.target[i])) <= 1000);
+                assert(std::abs(int(s.output.target[i])) <= kMaxRcRpm);
                 assert(std::abs(int(sent[i])) <= 3000);
             }
         }
@@ -1084,13 +1230,13 @@ static void testRadioStartup()
     };
     enableFollow();
     hold(1, 660, 0, 0, 0);
-    targets(1000, 1000, 1000, 1000, 850, 850);
+    targets(rcRpm(1000), rcRpm(1000), rcRpm(1000), rcRpm(1000), rcRpm(850), rcRpm(850));
     hold(1, -660, 0, 0, 0);
-    targets(-1000, -1000, -1000, -1000, -850, -850);
+    targets(-rcRpm(1000), -rcRpm(1000), -rcRpm(1000), -rcRpm(1000), -rcRpm(850), -rcRpm(850));
     hold(1, 0, -660, 0, 0);
-    targets(1000, -1000, 1000, -1000, 0, 0);
+    targets(rcRpm(1000), -rcRpm(1000), rcRpm(1000), -rcRpm(1000), 0, 0);
     hold(1, 0, 660, 0, 0);
-    targets(-1000, 1000, -1000, 1000, 0, 0);
+    targets(-rcRpm(1000), rcRpm(1000), -rcRpm(1000), rcRpm(1000), 0, 0);
     hold(1, 660, 0, 0, 500);
     assert(f.command.vx_mps > 0 && f.command.vy_mps == 0 && f.command.wz_rad_s > 0);
     assert(s.output.target[4] > s.output.target[5] && s.output.target[0] > s.output.target[1]);
@@ -1103,11 +1249,16 @@ static void testRadioStartup()
     radio(2);
     run();
     hold(2, 660, -660, 0x01, 0, 660); // W; S ignores sticks and spin wheel
-    targets(600, 600, 600, 600, 510, 510);
+    targets(rcRpm(600), rcRpm(600), rcRpm(600), rcRpm(600), rcRpm(510), rcRpm(510));
     hold(2, 0, 0, 0x18, 0, -660); // Shift+D
-    targets(-1000, 1000, -1000, 1000, 0, 0);
+    targets(-rcRpm(1000), rcRpm(1000), -rcRpm(1000), rcRpm(1000), 0, 0);
     hold(2, 0, 0, 0x0f, -1500);
-    targets(-1000, 1000, 1000, -1000, -412, 412);
+    // 纯旋转：稳态角速度 = 15° × Kp + 积分限幅，再按俯仰等效臂换算成轮速。
+    const float yawParam = (kFollowKp * 15.0f + kFollowMaxIntegral) * kMecanumYawArmM / kMecanumMpsPerRpm;
+    const float yawRatio = yawParam > kMaxRcRpm ? kMaxRcRpm / yawParam : 1.0f;
+    const int yawWheel = int(std::lround(yawParam * yawRatio));
+    const int yawOmni = int(std::lround(kOmniYawRatio * yawParam * yawRatio));
+    targets(-yawWheel, yawWheel, yawWheel, -yawWheel, -yawOmni, yawOmni);
     assert(!f.rc_errors && !f.yaw_errors && f.rc_frames > 2000);
     assert(g_wheel_cmd.mode == kRadioFollow && g_wheel_cmd.seq == 0);
     std::puts("PASS VT13 keyboard: 60%, Shift, opposing keys, wheel ignored, yaw-only rotation");
@@ -1139,6 +1290,7 @@ static void testFollowLink()
     auto& cmd = g_wheel_cmd;
     const auto& s = g_wheel_status;
     const auto& f = g_wheel_status.follow;
+    g_follow_scale = 1.0f;
     cmd.mode = 3;
     cmd.seq = 0;
     run();
@@ -1170,13 +1322,15 @@ static void testFollowLink()
     run();
     assert(f.yaw_sequence == 0 && f.command.wz_rad_s == 5);
     assert(g_wheel_status.output.target[4] == 4 && g_wheel_status.output.target[5] == -4);
-    for (int i = 0; i < 120; ++i) {
+    for (int i = 0; i < kMaxRcRpm / kMaxStepRpm + 20; ++i) {
         if (!(i % 5)) { radio(1); }
         yawFrame(2250);
         run();
     }
-    assert(g_wheel_status.output.target[0] == 1000 && g_wheel_status.output.target[4] == 412);
-    assert(g_wheel_status.output.target[1] == -1000 && g_wheel_status.output.target[5] == -412);
+    assert(std::abs(int(g_wheel_status.output.target[0]) - rcRpm(1000)) <= 1);
+    assert(std::abs(int(g_wheel_status.output.target[4]) - rcRpm(412)) <= 1);
+    assert(std::abs(int(g_wheel_status.output.target[1]) + rcRpm(1000)) <= 1);
+    assert(std::abs(int(g_wheel_status.output.target[5]) + rcRpm(412)) <= 1);
     yawFrame(-2250);
     run();
     assert(f.command.wz_rad_s == -5);
@@ -1193,16 +1347,37 @@ static void testFollowLink()
     radio(1, 660, -330);
     run();
     assert(f.rc_forward == 1 && f.rc_left == 0.5f && f.ch2 == 660 && f.ch3 == -330);
-    assert(f.command.vx_mps > 0 && f.command.vx_mps < 0.01f && f.command.vy_mps > 0);
-    for (int i = 0; i < 900; ++i) {
-        if (!(i % 5)) { radio(1, 660); }
-        yawFrame(0);
-        run();
-        for (int rpm : g_wheel_status.output.target) { assert(std::abs(rpm) <= 1000); }
-    }
-    assert(std::fabs(f.command.vx_mps - 1000 * kMecanumMpsPerRpm) < 0.0001f);
-    assert(g_wheel_status.output.target[0] == 1000 && g_wheel_status.output.target[4] == 850);
-    std::puts("PASS VT13 full stick and yaw still limited to 1000 RPM");
+    assert(f.command.vx_mps > 0 && f.command.vx_mps < 0.05f && f.command.vy_mps > 0);
+    // 归一化杆量乘可调系数：1.0 时满杆到 kMaxRcRpm，0.5 时一半，负数按 0。
+    const auto forwardStick = [&](int cycles) {
+        for (int i = 0; i < cycles; ++i) {
+            if (!(i % 5)) { radio(1, 660); }
+            yawFrame(0);
+            run();
+            for (int rpm : g_wheel_status.output.target) { assert(std::abs(rpm) <= kMaxRcRpm); }
+        }
+    };
+    g_follow_scale = 1.0f;
+    forwardStick(900);
+    assert(std::fabs(f.command.vx_mps - kMaxRcRpm * kMecanumMpsPerRpm) < 0.0001f);
+    assert(std::abs(int(g_wheel_status.output.target[0]) - rcRpm(1000)) <= 1);
+    assert(std::abs(int(g_wheel_status.output.target[4]) - rcRpm(850)) <= 1);
+    g_follow_scale = 0.5f;
+    forwardStick(900);
+    assert(std::fabs(f.command.vx_mps - 0.5f * kMaxRcRpm * kMecanumMpsPerRpm) < 0.0001f);
+    assert(std::abs(int(g_wheel_status.output.target[0]) - rcRpm(500)) <= 1);
+    g_follow_scale = 2.0f; // 超过量程时混控按 kMaxRcRpm 截断
+    forwardStick(900);
+    assert(std::fabs(f.command.vx_mps - 2.0f * kMaxRcRpm * kMecanumMpsPerRpm) < 0.0001f);
+    assert(g_wheel_status.output.target[0] == kMaxRcRpm);
+    g_follow_scale = -1.0f; // 非法值按 0，停车
+    forwardStick(900);
+    assert(f.command.vx_mps == 0 && g_wheel_status.output.target[0] == 0);
+    g_follow_scale = 1.0f;
+    forwardStick(900);
+    assert(std::fabs(f.command.vx_mps - kMaxRcRpm * kMecanumMpsPerRpm) < 0.0001f);
+    assert(g_wheel_status.output.target[0] == kMaxRcRpm);
+    std::puts("PASS VT13 full stick, adjustable follow scale and kMaxRcRpm limit");
     // Switching from the stick to a held key must never launch a new motion.
     radio(2, 0, 0, 1);
     yawFrame();

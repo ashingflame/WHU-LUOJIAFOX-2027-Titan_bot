@@ -46,9 +46,17 @@ constexpr uint32_t kFeederProgressMs = 400;
 constexpr float kFeederToleranceDeg = 0.5f;
 constexpr int kFeederStopRpm = 10;
 constexpr int32_t kFeederMaxRpm = 200;
-// 扳机开关连续送弹的转子转速。方向未知，先取低速；实际正反由 kFeeder.sign 和接线决定。
-constexpr int32_t kFeederTriggerRpm = 200;
-constexpr int16_t kFeederCurrentLimit = 1000;
+// 扳机开启后逐格定位：步长 kFeederStepCdeg（减速箱输出轴 180° = 拨盘 45°，8 格一圈），正方向。
+constexpr int32_t kFeederSlotRpm = 2000;       // 单格定位位置环最大转子转速，可用 g_feeder_slot_rpm 调试
+constexpr uint32_t kFeederSlotTimeoutMs = 2000; // 单格移动超时
+constexpr uint32_t kFeederSlotPauseMs = 100;   // 到位后停留时间，可以通过改变这个来调整转速agent之后要改就改这个
+// 到位判据的转速门限：静摩擦下贴住目标时仍会有十几 RPM 抖动，30 过严会一直等到超时。
+constexpr int kFeederSlotStopRpm = 60;
+// 堵转保护：电流已顶住但转子几乎不转，持续一段时间即停机。
+constexpr int kFeederStallRpm = 30;
+constexpr int16_t kFeederStallCurrent = 4000;  // 原始电流指令，约 4.9 A
+constexpr uint32_t kFeederStallMs = 300;
+constexpr uint32_t kFeederStallGraceMs = 200;  // 每格启动宽限，避免加速期间误判
 static_assert(kFeederTimeoutMs * kFeederMaxRpm * 360.0f / 60000.0f >
               kFeederStepCdeg * 0.01f * kFeeder.reduction, "Feeder timeout too short");
 
@@ -57,7 +65,10 @@ struct FeederGains { float kp, ki, kd; };
 struct FeederPid { FeederGains position, speed; };
 constexpr FeederPid kHeroFeederPid{{8.0f, 0.0f, 4.0f}, {25.0f, 0.0f, 3.0f}};
 
-constexpr float kGimbalTravelLimitDeg = 5.0f; // 初调时两轴相对使能位置的保护范围
+// 两轴相对使能位置的保护范围。跟随模式下相对角会随底盘追赶而变大，留足余量再判故障。
+constexpr float kGimbalTravelLimitDeg = 30.0f;
+// 云台板 5V 供电：收到云台姿态帧即上电，超过该时间未再收到就断电。
+constexpr uint32_t kHeadPowerHoldMs = 500;
 constexpr float kGimbalMaxErrorDeg = 3.0f;
 constexpr float kGimbalMaxDps = 20.0f;
 constexpr float kGimbalVoltageLimit = 1000.0f; // GM6020 原始电压编码，待实测
@@ -70,7 +81,6 @@ struct GimbalGains {
 };
 constexpr GimbalGains kYawLoop{1.0f, 0.001f, -5.0f, 0.5f, 5000.0f};
 constexpr GimbalGains kPitchLoop{1.1f, 0.0f, -1.0f, 0.05f, 2000.0f};
-static_assert(kGimbalVoltageLimit <= DJI_GM6020_MAX_COMMAND &&
-              kFeederCurrentLimit <= DJI_M3508_MAX_COMMAND, "Mechanism output outside DJI range");
+static_assert(kGimbalVoltageLimit <= DJI_GM6020_MAX_COMMAND, "Mechanism output outside DJI range");
 
 } // namespace chassis_app
