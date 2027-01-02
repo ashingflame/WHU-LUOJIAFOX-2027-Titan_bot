@@ -6,6 +6,44 @@
  
 与[云台工程](../gimbal/) 配套的 CAN3 协议和状态变量见[云台说明](../gimbal/README.md)。IMU 帧与 MiniPC 数据不会给车头相对角续期。当前没有独立的 `0x301` 数据源时，六轮仍可平移，只是不转向。
 
+## RM26 六轴转发与只读检查
+
+默认底盘保留六轮、CAN2 机构、CAN3 跟随、舵机和指示灯。上电后 Yaw 和 Pitch 反馈齐全时仍会锁位，台架只看数据时保持执行机构动力隔离。机械臂观察版只收数据。CAN2 监听专版不启动转发。
+
+- 单个 UART7 循环 DMA 同时接收 921600 8N1 的遥控和自定义帧。[分帧器](RM2027-LFCore/4_Application/Chassis/vt13.cpp) 按完整帧分流，校验 A5 的长度、CRC8 与 CRC16。
+- [转发器](RM2027-LFCore/4_Application/Chassis/arm_forward.cpp) 仅选 0x0302、30 字节载荷、版本 0x26。校验角度与状态字段，过滤重复和倒退时戳。源故障和未校零状态均保留，禁止据此授权运动。USART10 用 DMA 发送 39 字节。仅改写复位位及相应的 CRC16，其余字段保持原值。同一轮 UART7 轮询若收到两帧、源时戳相差 40 ms、六轴在线且状态相同无故障，且上次发送完成距今不足 100 ms，发送空闲时可依次转发。前帧仅在本轮启动，等待达到 2 ms 或 HAL 忙就丢弃前帧。超时恢复时优先最新帧。最新帧自底盘接收起 40 ms 未发则丢弃。未收到新数据时不补发。
+- 默认版由 VT13 左上角自定义键（整帧 bit63）独占机械臂软复位请求。H/Ⅱ（bit62）仍暂停底盘并取消待发请求，不能用它给机械臂断电。手柄 C 板仍可发送旧 KEY 位，底盘在转发时屏蔽该位。
+- 仅在 C 档（0）、摇杆和拨轮回中、扳机松开、无 WASD，且 RM26 手柄六轴在线、已校零、未启动力反馈且无故障时识别。左自定义键先松开至少 100 ms，长按至少 1 秒后松开，确认释放 20 ms 后开始 160 ms 的发送窗口。遥控或手柄帧中断达 100 ms、暂停、切档或状态不符时取消。无新帧不补发。
+- 仅在窗口内的新帧中置 `keys` bit7（`0x80`，载荷 `p[24]`、整帧 `frame[31]`）。配套 Follow 版在上升沿清除故障锁存并重新预检，可能重新使能或接管电机。C 档不能保证机械臂失能。
+- 联调看 `chassis_app::g_arm_relay_keys`。原始手柄键值和置位帧数为 `rx_keys`、`rx_reset_frames`，VT13 左键和识别次数为 `vt13_left`、`vt13_requests`。USART10 发送完成时更新 `tx_keys`、`tx_reset_frames`，正常约 4 帧。臂板实收看 `g_follow_link.source_keys & 0x80`。
+- 默认底盘还向 USART10 发送独立的 VT13 键帧：A5、载荷 3、命令 0x0312，包含 F/G/Z 状态；VT13 有效时约每 20 ms 一次。它不依赖 RM26 手柄源帧，也不改写源帧的 keys 字节。配套统一臂板固件为 [arm/UNIFIED.md](../arm/UNIFIED.md)；旧 FOLLOW/TEACH 镜像会解析键帧但不会使用 F/G/Z。
+- 底盘 USART10 PE3 TX 对臂板 USART10 PE2 RX，115200 8N1，共地，两板各自供电。端口见[项目基准](../docs/项目基准.md)。
+
+### C 板 KEY 相对零点候选版
+
+在底盘目录用 `make test ARM_RESET_KEY=cboard` 测试，`make board-chassis ARM_RESET_KEY=cboard` 构建到 `build/cboard-key`。常规构建仍为上述 VT13 版。两版只能选择一个复位来源。
+
+候选版只接受 RM26 手柄板载 KEY 短按产生的 bit7。短按 60～350 ms，松开后 C 板发送约 160 ms。底盘要求遥控在 C 档、摇杆及拨轮回中、扳机和 WASD 松开、六轴在线、手柄无故障且无动力输出。允许 `flags=0` 或 `1`，不伪造已校零状态。需要先收到连续至少 100 ms 的低电平，重连时已置位的请求不补发。VT13 左键无复位功能，H/Ⅱ 保留底盘暂停和取消待发请求功能。
+
+观测 `g_arm_relay_keys.rx_reset_frames` 和 `tx_reset_frames`。臂板通过 USART10 接收，现有 Follow 版会清除故障、重新预检并可能使能。通过预检且两端静止后，臂板用两端各自的当前位置建立相对映射。取样时刻晚于按键。此功能不写手柄编码器零位，不恢复断电前姿态，不提供手柄动力回位。手柄角度在断电或编码器计数中断后不能作为绝对位置。
+
+### 默认版状态检查
+
+在 WHU-2027-Heavy 目录中运行 `python chassis/watch_arm.py --samples 16`。脚本使用本台底盘的 UID、Horco 和本地默认版 ELF/BIN，回读核对后在 `chassis/build/default/uart7-*.csv` 保存快照，不复位、不占用 COM18。旧的 `rm26_rx/watch.py` 只适用独立诊断固件。
+
+| 观察项 | 判断依据 |
+|---|---|
+| radio 和 led | 遥控帧和灯效任务计数，各自独立 |
+| frames0302、accepted | 完整短帧和通过字段、时间戳检查的样本 |
+| started、completed、tx_errors | USART10 启动、完成与错误次数。完成仅表示底盘发出 |
+| `g_arm_relay.replaced`、`expired` | 新数据取代的待发帧数、在底盘等待过期的帧数 |
+| `g_arm_relay_timing.pair_starts` | 启动双帧转发的次数，后帧仍受过期和错误处理约束 |
+| `g_arm_relay_timing.rx_gap_ms`、`rx_max_ms`、`rx_late` | UART7 通过检查的相邻样本间隔、开机后最大间隔、超过 100 ms 的次数 |
+| `g_arm_relay_timing.tx_gap_ms`、`tx_max_ms`、`tx_late` | USART10 相邻发送完成间隔、开机后最大间隔、超过 100 ms 的次数。收发间隔在下一帧到来或发完时才更新，断流期间看 `now_ms - last_ms` 和 `now_ms - last_tx_ms` |
+| 臂板 `python arm/watch.py --samples 11` | Horco 接臂板时查看 USART10 字节、RM26 计数与 link。请区分链路有效和源端校零状态 |
+
+回归测试在 chassis 目录执行 `make test`。可另用 `build/default/test_wheels.exe --arm <原始39字节连续帧.bin>` 进行混流回放，比对转发字节及机械臂解码结果。
+
 ## 1　接线与构建
 
 六台 C620 接 CAN1（PD0 RX、PD1 TX），拨弹盘 M3508 与 Yaw、Pitch GM6020 接 CAN2（PB5 RX、PB6 TX），VT13 接 UART7（PE7 RX），云台板接 CAN3（PD12 RX、PD13 TX），舵机控制线接 PE13（TIM1_CH3，50 Hz，脉宽 500~2500 µs，调试变量 `g_servo_pulse_us`）。编译产物统一放在 `build/` 下，按版本分文件夹并区分命名（同目录生成 `.elf`、`.hex`、`.bin`，EmberProbe 选择对应的 `.elf`）：

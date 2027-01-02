@@ -2,6 +2,8 @@
 #include "app_chassis.h"
 #include "chassis_follow.hpp"
 #include "usart.h"
+#include "arm_forward.hpp"
+#include "arm_link.hpp"
 #include "yaw_link.h"
 #include "imu_link.h"
 #include "gimbal_link.hpp"
@@ -144,6 +146,7 @@ static void checkTargets(const char* command, int a, int b, int c, int d, int e,
 static void testFollowLink();
 static void testTrajectory();
 static void testRadioStartup();
+static void testArmForward(const char* path);
 static void testGimbalLink();
 static void testMechanisms(const char* scenario);
 
@@ -168,6 +171,10 @@ int main(int argc, char** argv)
         for (unsigned i = 2; i < 8; ++i) { assert(boardRequest.bytes[i] == 0); }
     }
     if (argc > 1) {
+        if (std::strcmp(argv[1], "--arm") == 0) {
+            testArmForward(argc > 2 ? argv[2] : nullptr);
+            return 0;
+        }
         if (std::strcmp(argv[1], "--gimbal") == 0) {
             testGimbalLink();
             return 0;
@@ -512,10 +519,37 @@ static void linkFrame(uint32_t id, const uint8_t* payload, uint8_t len = 8,
 
 static DMA_HandleTypeDef dma{};
 UART_HandleTypeDef huart7{&dma};
+UART_HandleTypeDef huart10{};
+static bool txReady;
+static int txResult = HAL_OK;
+static const uint8_t* txBytes;
+static unsigned keyTxCount;
+static uint8_t lastKeyFrame[arm_keys::kFrameSize];
 static uint8_t* uartBytes;
 static uint16_t capacity;
 static bool dmaReady, uartReady;
 void MX_DMA_Init() { dmaReady = true; }
+void MX_USART10_UART_Init() { assert(dmaReady); txReady = true; }
+int HAL_UART_Transmit_DMA(UART_HandleTypeDef* port, const uint8_t* data, uint16_t size)
+{
+    assert(txReady && port == &huart10 && uint64_t(data) % 32 == 0);
+    assert(size == 39 || size == arm_keys::kFrameSize);
+    if (size == arm_keys::kFrameSize) {
+        // The key frame is independent of the six-axis relay. Validate it and
+        // complete it immediately so existing relay tests can keep running.
+        if (txResult != HAL_OK) return txResult;
+        assert(data[0] == 0xa5 && data[1] == arm_keys::kFramePayloadLength);
+        assert(data[5] == arm_keys::kFrameCommandLow && data[6] == arm_keys::kFrameCommandHigh);
+        assert(verify_CRC8_check_sum(const_cast<uint8_t*>(data), 5));
+        assert(verify_CRC16_check_sum(const_cast<uint8_t*>(data), size));
+        std::memcpy(lastKeyFrame, data, size);
+        ++keyTxCount;
+        HAL_UART_TxCpltCallback(&huart10);
+        return HAL_OK;
+    }
+    if (txResult == HAL_OK) txBytes = data;
+    return txResult;
+}
 void MX_UART7_Init() { assert(dmaReady); uartReady = true; }
 int HAL_UART_Receive_DMA(UART_HandleTypeDef* port, uint8_t* data, uint16_t size)
 {
@@ -1263,6 +1297,14 @@ static void testRadioStartup()
     assert(g_wheel_cmd.mode == kRadioFollow && g_wheel_cmd.seq == 0);
     std::puts("PASS VT13 keyboard: 60%, Shift, opposing keys, wheel ignored, yaw-only rotation");
 
+    // VT13 F/G/Z travel in the independent key frame, not the RM26 source keys.
+    radio(2, 0, 0, (1 << 9) | (1 << 10) | (1 << 11));
+    run(20);
+    assert(lastKeyFrame[7] == (arm_keys::kVT13F | arm_keys::kVT13G | arm_keys::kVT13Z));
+    radio(2);
+    run(20);
+    assert(lastKeyFrame[7] == 0);
+
     now += 6;
     run();
     stopped(State::Invalid);
@@ -1786,4 +1828,242 @@ static void testTrajectory()
     }
     std::puts("PASS disabled modes 5 and 6: cancel active pulse and reject stale and new commands");
 #endif
+}
+
+// Exercise the real 512-byte DMA reader, VT13 interlocks, TX completion and arm parser.
+static void testArmForward(const char* path)
+{
+    assert(txReady == !kCan2MonitorOnly);
+    auto& s = g_arm_relay;
+    uint8_t frame[39]{0xa5,30,0,0,0,2,3};
+    frame[32] = 63;
+    frame[34] = 0x26;
+    auto stamp = [&](unsigned t) {
+        frame[35] = uint8_t(t);
+        frame[36] = uint8_t(t >> 8);
+        append_CRC8_check_sum(frame,5);
+        append_CRC16_check_sum(frame,39);
+    };
+    auto send = [&]() { for (uint8_t b : frame) serial(b); };
+    auto complete = [&](bool reset = false) {
+        uint8_t expected[39];
+        std::memcpy(expected,frame,39);
+        expected[31] = (expected[31] & 0x7fU) | (reset ? 0x80U : 0U);
+        append_CRC16_check_sum(expected,39);
+        assert(txBytes && !std::memcmp(txBytes, expected, 39));
+        HAL_UART_TxCpltCallback(&huart10);
+        txBytes = nullptr;
+    };
+    FILE* fp = path ? std::fopen(path,"rb") : nullptr;
+    assert(!path || fp);
+    arm_link::Receiver peer;
+    auto& keys = g_arm_relay_keys;
+    unsigned resetFrames = 0, resetEdges = 0;
+    bool prevReset = false;
+    unsigned n = 0;
+    for (;; ++n) {
+        if (fp) {
+            size_t len = std::fread(frame,1,39,fp);
+            if (!len) { assert(std::feof(fp)); break; }
+            assert(len == 39);
+        } else {
+            if (n == 80) break;
+            frame[31] = uint8_t((n & 7u) | (n>=13 && n<17 ? 0x80u : 0u));
+            stamp(65500 + 40*n);
+        }
+        radio(0);
+        unsigned cut = n % 40;
+        for (unsigned i=0;i<cut;++i) serial(frame[i]);
+        run();
+        for (unsigned i=cut;i<39;++i) serial(frame[i]);
+        radio(0);
+        run();
+        assert(s.accepted == n+1 && s.radio_ok == 2*(n+1) && !s.radio_bad);
+        assert(keys.rx_keys == frame[31]);
+        if (frame[31] & 0x80) ++resetFrames;
+        assert(keys.rx_reset_frames == resetFrames);
+        assert(!g_wheel_status.follow.active);
+        if (!kCan2MonitorOnly) {
+            assert(txBytes && s.started == n+1);
+            for (unsigned i=0;i<39;++i) assert(peer.feed(txBytes[i],now) == (i==38));
+            assert(peer.sample.online == frame[32] && !std::memcmp(peer.sample.q, frame+7,24));
+            const bool expectReset = kCBoardReset && (frame[31] & kArmResetMask);
+            assert(peer.sample.keys == (kCBoardReset ? frame[31] : (frame[31] & 0x7f)));
+            const bool resetBit = (peer.sample.keys & kArmResetMask) != 0;
+            if (resetBit && !prevReset) ++resetEdges;
+            prevReset = resetBit;
+            complete(expectReset);
+            assert(keys.tx_keys == peer.sample.keys);
+            assert(keys.tx_reset_frames == (kCBoardReset ? resetFrames : 0u));
+        } else assert(!txBytes);
+        run(18);
+    }
+    if (fp) std::fclose(fp);
+    else assert(resetFrames == 4 && resetEdges == (kCBoardReset ? 1u : 0u));
+    std::printf("RM26 reset: RX %u frames, arm parser %u rising edges\n",resetFrames,resetEdges);
+    assert(n>1 && (kCan2MonitorOnly || s.completed == n));
+    std::printf("PASS %u RM26 frames through actual UART7 DMA wrap, VT13 and USART10 path\n", n);
+    if (kCan2MonitorOnly) return;
+    send(); run(); assert(!txBytes && s.stale == 1);
+    unsigned t = s.source_ms;
+    frame[31] = 0;
+    frame[34] = 0; stamp(++t); send(); run(); assert(!txBytes && s.invalid == 1);
+    frame[34] = 0x26; stamp(++t); frame[37] ^= 1; send(); run();
+    assert(!txBytes && s.crc16_errors == 1);
+    frame[4] ^= 1; send(); run(); assert(!txBytes && s.crc8_errors >= 1);
+    // A complete nested remote-control frame inside a valid A5 must never reach receiveRadio.
+    uint16_t at = capacity - dma.remaining;
+    radio(1,660);
+    for (unsigned i=0;i<21;++i) frame[7+i] = uartBytes[(at+i)%capacity];
+    dma.remaining = capacity-at;
+    frame[5] = 3; stamp(++t);
+    unsigned rc = s.radio_ok;
+    send(); run(); assert(s.radio_ok == rc && s.other_frames == 1 && !txBytes);
+    frame[5] = 2;
+    std::memset(frame+7,0,24);
+    frame[33] = 4; frame[32] = 1;
+    stamp(++t); send(); run(); assert(txBytes);
+    uint8_t saved[39]; std::memcpy(saved,txBytes,39);
+    stamp(++t); send(); run();
+    stamp(++t); send(); run();
+    assert(s.replaced == 1 && !std::memcmp(txBytes,saved,39));
+    HAL_UART_TxCpltCallback(&huart10);
+    run(); complete();
+    txResult = HAL_BUSY;
+    stamp(++t); send(); run(22); assert(!txBytes && s.expired == 1);
+    txResult = HAL_OK;
+    radio(0); run(); radio(1); run(); assert(g_wheel_status.follow.active);
+    radio(0); stamp(++t); send(); radio(1); run();
+    assert(!g_wheel_status.follow.active);
+    complete();
+    HAL_UART_ErrorCallback(&huart10);
+    stamp(++t); send(); run(); complete();
+    assert(s.tx_errors == 1);
+    run(82); stamp(3); send(); run(); complete();
+    std::puts("PASS RM26 faults, duplicate, CRC, nested RC, TX busy, expiry, STOP and restart");
+    // Same-poll 40 ms pair. Preserve the active DMA cache line until TC.
+    frame[32] = 63; frame[33] = 0;
+    auto inject = [&](unsigned ms) { stamp(ms); send(); };
+    const unsigned before = s.replaced;
+    auto& timing = g_arm_relay_timing;
+    const unsigned pairs = timing.pair_starts;
+    inject(43); std::memcpy(saved,frame,39); inject(83); run();
+    assert(txBytes && !std::memcmp(txBytes,saved,39) && s.replaced == before);
+    assert(timing.pair_starts == pairs + 1);
+    run(); assert(!std::memcmp(txBytes,saved,39));
+    HAL_UART_TxCpltCallback(&huart10); txBytes = nullptr;
+    run(); complete();
+    assert(!timing.rx_gap_ms && timing.tx_gap_ms <= 6);
+    // Fault and state transitions supersede the older pending pose.
+    inject(123); frame[33] = 4; inject(163); run(); complete();
+    frame[33] = 0; inject(203); frame[32] = 1; inject(243); run(); complete();
+    frame[32] = 63;
+    assert(s.replaced == before+2);
+    // Three frames must not become an unbounded playback queue.
+    inject(283); inject(323); inject(363); run(); complete();
+    assert(s.replaced == before+4);
+    // A busy HAL must not replay the older sample on the next poll.
+    txResult = HAL_BUSY;
+    inject(403); inject(443); run(); assert(!txBytes);
+    txResult = HAL_OK; run(); complete(); assert(s.replaced == before+5);
+    // The measured 114 ms upstream pause remains visible on BOTH sides.
+    const unsigned rxLate = timing.rx_late, txLate = timing.tx_late;
+    run(56); inject(483); inject(523); run(); complete();
+    assert(timing.rx_late == rxLate+1 && timing.tx_late == txLate+1);
+    assert(timing.rx_max_ms >= 114 && timing.tx_max_ms >= 114);
+    assert(s.replaced == before+6 && timing.pair_starts == pairs+1);
+    // CRC loss after a pair must flush both pending samples.
+    inject(563); inject(603); stamp(643); frame[37] ^= 1; send(); run();
+    assert(!txBytes); run(); assert(!txBytes);
+    std::puts("PASS RM26 same-poll pair, overload, fault priority, busy, timeout and CRC flush");
+    // An earlier pending high must not replay after a newer release, or vice versa.
+    const unsigned high = keys.tx_reset_frames;
+    frame[31]=0x85; inject(683); frame[31]=5; inject(723); run(); complete();
+    assert(keys.tx_keys==5 && keys.tx_reset_frames==high);
+    frame[31]=5; inject(763); frame[31]=0x85; inject(803); run(); complete();
+    assert(keys.tx_keys==5 && keys.tx_reset_frames==high);
+    frame[31]=0; inject(843); run(); complete();
+    assert(!keys.tx_keys && keys.tx_reset_frames==high);
+    if (kCBoardReset) {
+        unsigned stampMs = 843;
+        auto tick = [&](int mode, bool bit, bool expected = false, bool bad = false) {
+            radio(mode,0,0,0,bad);
+            frame[31] = bit ? 0x85 : 5;
+            inject(stampMs+=40);
+            run();
+            assert(txBytes);
+            for (unsigned i=0;i<39;++i) assert(peer.feed(txBytes[i],now) == (i==38));
+            assert(peer.sample.keys == (expected ? 0x85 : 5));
+            complete(expected);
+            run(19);
+        };
+        auto released = [&]() { for (int i=0;i<6;++i) tick(0,false); };
+        run(60);
+        for (int i=0;i<6;++i) tick(0,true); // high at recovery
+        released();
+        for (int i=0;i<30;++i) tick(8,false); // VT13 left alone must not reset
+        released();
+        tick(1,true); tick(0,true); // no late action when returning to C
+        released(); tick(4,true); tick(0,true); // pause
+        released(); tick(0,true,false,true); tick(0,true); // corrupt radio
+        released(); frame[32]=61; tick(0,true); frame[32]=63; tick(0,true);
+        released(); frame[33]=4; tick(0,true); frame[33]=0; tick(0,true);
+        released(); frame[33]=2; tick(0,true); frame[33]=0; tick(0,true);
+        released(); run(60); tick(0,true);
+        assert(keys.tx_reset_frames==high && keys.vt13_requests==0);
+        for (int homed=0;homed<=1;++homed) {
+            frame[33]=uint8_t(homed);
+            released();
+            for (int i=0;i<4;++i) tick(0,true,true);
+            tick(0,true); tick(0,true); // stuck high expires
+            tick(0,false);
+        }
+        assert(keys.tx_reset_frames==high+8);
+        released(); tick(0,true,true); tick(4,true); tick(0,true);
+        assert(keys.tx_reset_frames==high+9 && !keys.vt13_requests);
+        std::puts("PASS C-board key: relative flags 0/1, pause, outage, reconnect, fault and stuck bit");
+        return;
+    }
+    std::puts("PASS old controller bit7 blocked, external keys preserved");
+
+    // A radio mode argument of 8 packs bit 63 (left), 4 packs bit 62 (pause).
+    // One radio sample per 20 ms, a new RM26 every 40 ms.
+    frame[31]=0x45; frame[33]=1;
+    unsigned ms = 843, step = 0;
+    auto sample = [&](int mode, bool expect=false, bool bad=false, int x=0) {
+        radio(mode,x,0,0,bad);
+        if (step++ % 2 == 0) inject(ms+=40);
+        run();
+        if (step % 2 == 1) {
+            assert(txBytes);
+            for (unsigned i=0;i<39;++i) assert(peer.feed(txBytes[i],now) == (i==38));
+            assert(peer.sample.keys == (expect ? 0xc5 : 0x45));
+            complete(expect);
+        } else assert(!txBytes);
+        run(9);
+    };
+    auto repeat = [&](int mode, unsigned count) {
+        for (unsigned i=0; i<count; ++i) sample(mode);
+    };
+    repeat(8,56); repeat(0,10);  // Held at link acquisition.
+    repeat(8,20); repeat(0,10);  // Short press.
+    repeat(9,54); repeat(0,10);  // N mode.
+    repeat(16,54); repeat(0,10); // Right key.
+    repeat(8,54); sample(12); repeat(0,11); // Pause dominates.
+    repeat(8,54); sample(0,false,true); repeat(0,11);
+    repeat(8,54); sample(8,false,false,660); repeat(0,11);
+    repeat(8,54); run(60); repeat(0,10);
+    repeat(8,54); frame[32]=61; repeat(8,2); frame[32]=63; repeat(0,10);
+    repeat(8,54); frame[33]=0; repeat(8,2); frame[33]=1; repeat(0,10);
+    assert(!keys.vt13_requests && !keys.tx_reset_frames);
+    repeat(8,56); // No action until a stable release.
+    assert(keys.vt13_left && !keys.vt13_requests);
+    repeat(0,2);
+    assert(!keys.vt13_left && keys.vt13_requests==1);
+    for (int i=0;i<8;++i) sample(0,true);
+    repeat(0,12);
+    assert(keys.tx_reset_frames==4 && keys.vt13_requests==1 && keys.tx_keys==0x45);
+    repeat(8,54); repeat(0,2); sample(4); repeat(0,11);
+    assert(keys.vt13_requests==2 && keys.tx_reset_frames==4);
+    std::puts("PASS VT13 left release: 1 pulse, 4 CRC-valid frames; pause, mode, link and source guards");
 }

@@ -1,8 +1,10 @@
 # WHU-2027-Heavy ｜ 2027 赛季重装机器人电控
 
-[底盘工程](./chassis/) · [云台工程](./gimbal/) · [CAN2 机构与云台 IMU](./chassis/CAN2机构与云台IMU.md) · [VT13 与云台跟随](./chassis/云台跟随.md) · [底盘源码导读](./chassis/底盘源码导读.md) · [EmberProbe 调试](./chassis/EmberProbe调试.md) · [研发日志](./研发日志.md)
+[工程阅读框架](../工程阅读框架.md) · [底盘工程](./chassis/) · [云台工程](./gimbal/) · [CAN2 机构与云台 IMU](./chassis/CAN2机构与云台IMU.md) · [VT13 与云台跟随](./chassis/云台跟随.md) · [底盘源码导读](./chassis/底盘源码导读.md) · [EmberProbe 调试](./chassis/EmberProbe调试.md) · [研发日志](./研发日志.md)
 
-本项目有两个达妙 MC02（STM32H723VGT6）固件工程。[底盘板](./chassis/) 通过 UART7 接收 VT13，在 CAN1 控制六轮，在 CAN2 管理拨盘、Yaw 和 Pitch。默认版上电后两轴首次同时在线即锁定当前位置，拨盘保持停机。机构电机 ID 待核对，另有 CAN2 只读版。
+本项目有三个独立编译的达妙 MC02（STM32H723VGT6）固件目标。[机械臂观察版](./arm/) 从 USART10 接收六轴候选帧，CAN1 只监听；另有可动跟随版 [arm/FOLLOW.md](./arm/FOLLOW.md)，默认构建仍是只读观察版。底盘默认版已集成 RM26 转发，臂板已实测收到六轴数据，提供状态灯和提示音。详见[三板项目基准](./docs/项目基准.md)和[旧臂迁移分析](./docs/旧臂分析.md)。
+
+[底盘板](./chassis/) 通过 UART7 接收 VT13，在 CAN1 控制六轮，在 CAN2 管理拨盘、Yaw 和 Pitch。默认版上电后两轴首次同时在线即锁定当前位置，拨盘保持停机。机构电机 ID 待核对，另有 CAN2 只读版。
 
 [云台板](./gimbal/) 基于原始 RM2027-LFTemplate，使用板载 BMI088 和 USB CDC，经 CAN3 向底盘传送姿态与 MiniPC 数据，并接收独立的三路转速命令。云台 CAN1 的三台 M3508 暂定 ID 1～3，方向和限速待定，当前固件禁止电流输出。两板联调尚未实测。六轮跟随所需的车头相对角 `0x301` 仍需独立来源，云台板不会把 IMU 航向当成车头相对角。
 
@@ -17,8 +19,10 @@ WHU-2027-Heavy/
 ├── README.md                 整体架构和开发入口
 ├── 研发日志.md                多人协作与交接说明
 ├── devlog/                   每次改动的记录与模板
+├── arm/                      MC02 机械臂观察版与可动跟随版，独立构建
+├── docs/                     三板基准、旧臂分析和六轴对照表
 ├── gimbal/                   从原始 LFTemplate 复制的 MC02 云台工程
-├── shared/                   两块 MC02 共用的协议头文件
+├── shared/                   板间通信的协议头文件
 └── chassis/                  MC02 底盘固件，在此打开 VS Code
     ├── Core/                 MCU 启动后的初始化、外设、中断和任务创建
     ├── Drivers/              STM32 HAL 与 CMSIS

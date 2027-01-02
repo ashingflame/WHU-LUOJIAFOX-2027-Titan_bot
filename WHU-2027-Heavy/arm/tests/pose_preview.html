@@ -1,0 +1,81 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>同构回放 · 关节增量</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:4vh 5vw;max-width:1100px;background:#0a1520;color:#eaf4fc;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+header{color:#70ddce;letter-spacing:2px;font-size:13px}h1{font-size:clamp(24px,4vw,36px);margin:6px 0}p,small{color:#a9c1d5;margin:4px 0 14px}
+nav,.ctrl{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0;align-items:center}
+button{border:1px solid #344c62;background:#142638;color:#ddedfb;border-radius:7px;padding:9px 14px;font:inherit;cursor:pointer}
+button:hover{border-color:#71e1cf}button[aria-pressed=true],#play{background:#75deca;color:#092126;border-color:#75deca;font-weight:bold}
+section{border:1px solid #314960;background:#102132;padding:3%;border-radius:14px}
+h2{margin:0;font-size:19px}strong{color:#ffc471}a{color:#90cfef}
+.grid{display:grid;grid-template-columns:46px 1fr 88px 88px;align-items:center;gap:8px;text-align:right;font-variant-numeric:tabular-nums;border-bottom:1px solid #263c51;padding:10px 0}
+.grid>span:first-child{text-align:left}.grid>span:nth-child(3){color:#7be3cd}.grid>span:nth-child(4){color:#98bbff}
+.track{position:relative;height:25px;background:linear-gradient(to right,transparent 49.8%,#8499aa 49.8%,#8499aa 50.2%,transparent 50.2%),repeating-linear-gradient(90deg,#263c51 0 1px,transparent 1px 25%)}
+i{height:7px;display:block;position:absolute;top:3px;background:#7be3cd;border-radius:3px}i+i{top:15px;background:#98bbff}
+.scale{display:flex;justify-content:space-between;color:#9fb2ca;font-size:12px}
+.ctrl input{flex:1;min-width:90px;accent-color:#75deca}output{font-variant-numeric:tabular-nums}footer{margin-top:18px;color:#a9c1d5;font-size:14px}
+@media(max-width:600px){.grid{grid-template-columns:30px 1fr 59px 59px;gap:5px;font-size:13px}button{padding:6px 9px}body{padding:20px 3vw}.ctrl{font-size:13px}}
+</style>
+<header>RM26　/　离线回放　·　未连接设备</header>
+<h1>手柄六轴 · 关节增量</h1>
+<p>用 C 板原始帧回放底盘转发和臂板解析。11,596 帧数据一致，0 帧满足控制条件。全部未校零，另有 193 帧 ID2 离线。</p>
+<nav aria-label="选择动作"></nav>
+<section>
+<h2 id="heading"></h2><p id="detail"></p>
+<div class="grid"><span>轴</span><span class="scale"><b>−60°</b><b>0°</b><b>+60°</b></span><span>手柄</span><span>虚拟轴</span></div>
+<div id="axes"></div>
+<div class="ctrl"><button id="play">播放</button><button id="turn">转折点</button><input id="slider" aria-label="回放进度" type="range" min="0" step="1"><output></output></div>
+<strong id="status"></strong>
+</section>
+<footer>每段以起点附近 11 帧的中位数为基准。虚拟轴假设同号、同向、等比例，仅演示相对角变化。ID2 虚拟轴始终锁定，采样中断后本段不再计算其位移。此处没有车载动态反馈，无法据此验证实机跟随。<br>
+<a href="静态基准复核.csv">静态基准复核 CSV</a>　·　<a href="../手柄逐轴核对-20270101-0228/曲线.html">查看手柄原始曲线</a></footer>
+<script>
+const clips=__DATA__;
+const $=s=>document.querySelector(s), slider=$('#slider'), play=$('#play');
+let clip, timer=0;
+const rows=Array.from({length:6},(_,j)=>{
+ let el=document.createElement('div');el.className='grid';
+ el.innerHTML='<span>ID'+(j+1)+'</span><div class="track"><i></i><i></i></div><span></span><span></span>';
+ $('#axes').append(el);return el;
+});
+function draw(k){
+ slider.value=k;
+ const v=clip.values[k];
+ rows.forEach((el,j)=>{
+   const x=v[j+2],text=x==null?'断段':x.toFixed(2)+'°';
+   el.children[2].textContent=text;
+   el.children[3].textContent=j===1?'锁定':text;
+   el.querySelectorAll('i').forEach((bar,l)=>{
+    const w=x==null||(j===1&&l===1)?0:Math.min(50,Math.abs(x)/1.2);
+    bar.style.width=w+'%';bar.style.left=(x<0?50-w:50)+'%';
+   });
+ });
+ $('output').textContent=(v[0]/1000).toFixed(2)+' / '+(clip.values.at(-1)[0]/1000).toFixed(2)+' s';
+ $('#status').textContent=(v[1]!==63?'ID2 离线':v[3]==null?'ID2 已重连，原基准失效':'六通道在线，ID2 仅显示手柄读数')+'　·　未校零';
+}
+function stop(){cancelAnimationFrame(timer);timer=0;play.textContent='播放'}
+function choose(i){
+ stop();clip=clips[i];slider.max=clip.values.length-1;
+ document.querySelectorAll('nav button').forEach((el,j)=>el.setAttribute('aria-pressed',i===j));
+ $('#heading').textContent='ID'+clip.node+'　'+clip.desc;
+ $('#detail').textContent='去程中位数变化 '+clip.delta+'°　·　其他轴最大摆幅 ID'+clip.other[1]+'，'+clip.other[0].toFixed(2)+'°';
+ draw(clip.peak);
+}
+clips.forEach((c,i)=>{
+ let btn=document.createElement('button');btn.textContent='ID'+c.node+(clips.slice(0,i).some(x=>x.node===c.node)?' 复测':'');
+ btn.onclick=()=>choose(i);$('nav').append(btn);
+});
+$('#turn').onclick=()=>choose(clips.indexOf(clip));
+slider.oninput=()=>{stop();draw(+slider.value)};
+play.onclick=()=>{
+ if(timer){stop();return}
+ let k=+slider.value;if(k===clip.peak||k===+slider.max) k=0;
+ let start=performance.now()-clip.values[k][0];play.textContent='暂停';
+ function tick(t){
+   while(k<+slider.max&&clip.values[k+1][0]<=t-start)k++;
+   draw(k);if(k===+slider.max)stop();else timer=requestAnimationFrame(tick);
+ }
+ tick(performance.now());
+};
+choose(0);
+</script></html>

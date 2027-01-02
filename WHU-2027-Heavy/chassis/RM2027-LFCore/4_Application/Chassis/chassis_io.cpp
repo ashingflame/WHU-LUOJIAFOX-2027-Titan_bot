@@ -1,5 +1,6 @@
 #include "chassis_input.hpp"
 #include "vt13.hpp"
+#include "arm_forward.hpp"
 #include "yaw_link.h"
 #include "imu_receiver.hpp"
 #include "gimbal_link.hpp"
@@ -70,6 +71,8 @@ bool startRadio()
 void readRadio(ChassisInput& input)
 {
     if (uart_error) {
+        ++g_arm_relay.uart7_errors;
+        discardArmPending();
         input.invalidateRadio();
         uart_error = false;
         if (HAL_UART_AbortReceive(&huart7) != HAL_OK || !startRadio()) { uart_error = true; }
@@ -81,7 +84,8 @@ void readRadio(ChassisInput& input)
         // DMA 先于调度器启动。首次轮询过晚只丢弃旧数据，运行中超时则撤销使能。
         cursor = end;
         receiver.reset();
-        if (!first_poll) { input.invalidateRadio(); }
+        discardArmPending();
+        if (!first_poll) { ++g_arm_relay.dma_gaps; input.invalidateRadio(); }
     }
     first_poll = false;
     last_poll_ms = now;
@@ -97,6 +101,7 @@ void readRadio(ChassisInput& input)
 extern "C" void HAL_UART_ErrorCallback(UART_HandleTypeDef* uart)
 {
     if (uart == &huart7) { uart_error = true; }
+    if (uart == &huart10) { armTxError(); }
 }
 
 namespace chassis_app {
@@ -104,6 +109,7 @@ bool initChassisIo()
 {
     MX_DMA_Init();
     MX_UART7_Init();
+    if (!kCan2MonitorOnly) MX_USART10_UART_Init();
     if (kYawCan == 2) { MX_FDCAN2_Init(); }
     else { MX_FDCAN3_Init(); }
     yaw_bus = bspFdcanGetHandle(kYawCan);
@@ -115,6 +121,7 @@ bool initChassisIo()
 bool pollChassisIo(ChassisInput& input)
 {
     readRadio(input);
+    serviceArmTx(HAL_GetTick());
     YawSample sample;
     {
         MotorCriticalSection lock;

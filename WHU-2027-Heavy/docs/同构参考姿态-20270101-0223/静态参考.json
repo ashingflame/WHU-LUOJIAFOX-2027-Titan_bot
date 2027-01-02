@@ -1,0 +1,74 @@
+{
+  "type": "paired_observation",
+  "date_local": "2027-01-01 02:23",
+  "operator_confirmed_pose": true,
+  "source_homed": false,
+  "applicable_to_future_boot": false,
+  "actuation_authorized": false,
+  "arm_window_ms": [
+    2772,
+    5334
+  ],
+  "axes": [
+    {
+      "source_channel": 1,
+      "nominal_dm_node": 1,
+      "source_reading_rad": 0.037646446377038956,
+      "dm_position_raw": 31478,
+      "dm_position_rad": -0.4919127,
+      "physical_pair_verified": false,
+      "direction": null,
+      "scale": null
+    },
+    {
+      "source_channel": 2,
+      "nominal_dm_node": 2,
+      "source_reading_rad": -0.0517718531191349,
+      "dm_position_raw": 47385,
+      "dm_position_rad": 5.5762188,
+      "physical_pair_verified": false,
+      "direction": null,
+      "scale": null
+    },
+    {
+      "source_channel": 3,
+      "nominal_dm_node": 3,
+      "source_reading_rad": 0.3886511027812958,
+      "dm_position_raw": 32671,
+      "dm_position_rad": -0.0368124,
+      "physical_pair_verified": false,
+      "direction": null,
+      "scale": null
+    },
+    {
+      "source_channel": 4,
+      "nominal_dm_node": 4,
+      "source_reading_rad": 0.8431142568588257,
+      "dm_position_raw": 37470,
+      "dm_position_rad": 1.8033605,
+      "physical_pair_verified": false,
+      "direction": null,
+      "scale": null
+    },
+    {
+      "source_channel": 5,
+      "nominal_dm_node": 5,
+      "source_reading_rad": 1.1099629402160645,
+      "dm_position_raw": 24124,
+      "dm_position_rad": -3.3146936,
+      "physical_pair_verified": false,
+      "direction": null,
+      "scale": null
+    },
+    {
+      "source_channel": 6,
+      "nominal_dm_node": 6,
+      "source_reading_rad": -0.005006743129342794,
+      "dm_position_raw": 39223,
+      "dm_position_rad": 2.475618,
+      "physical_pair_verified": false,
+      "direction": null,
+      "scale": null
+    }
+  ]
+}

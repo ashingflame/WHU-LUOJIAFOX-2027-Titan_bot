@@ -40,7 +40,16 @@ ifeq ($(CAN2_MONITOR_ONLY),1)
 else ifneq ($(CAN2_MONITOR_ONLY),0)
   $(error CAN2_MONITOR_ONLY must be 0 or 1)
 endif
-ifeq ($(CAN2_MONITOR_ONLY),1)
+ARM_RESET_KEY ?= vt13
+ifeq ($(ARM_RESET_KEY),cboard)
+  ifneq ($(CAN2_MONITOR_ONLY),0)
+    $(error ARM_RESET_KEY=cboard requires the normal chassis relay)
+  endif
+  BUILD_DIR := build/cboard-key
+  TARGET := WHU_2027_Heavy_Chassis_CBoard_Key
+else ifneq ($(ARM_RESET_KEY),vt13)
+  $(error ARM_RESET_KEY must be vt13 or cboard)
+else ifeq ($(CAN2_MONITOR_ONLY),1)
   BUILD_DIR := build/can2_monitor
   TARGET := WHU_2027_Heavy_Chassis_CAN2_Monitor
 else
@@ -176,6 +185,9 @@ C_DEFS =  \
 
 
 CHASSIS_DEFS := -DWHEEL_CAN=$(WHEEL_CAN) -DYAW_CAN=$(YAW_CAN) -DCAN2_MONITOR_ONLY=$(CAN2_MONITOR_ONLY)
+ifeq ($(ARM_RESET_KEY),cboard)
+  CHASSIS_DEFS += -DARM_RESET_FROM_CBOARD=1
+endif
 C_DEFS += -DBOARD_ROLE=$(BOARD_ROLE) $(CHASSIS_DEFS)
 
 # AS includes
@@ -223,6 +235,7 @@ test: | $(BUILD_DIR)
 	@$(HOST_CXX) -std=c++14 -O2 -Wall -Wextra -Werror $(CHASSIS_DEFS) -Itests/stubs $(C_INCLUDES) $(TEST_SRC) -o $(BUILD_DIR)/test_wheels.exe
 	$(BUILD_DIR)/test_wheels.exe
 	$(BUILD_DIR)/test_wheels.exe --vt13
+	$(BUILD_DIR)/test_wheels.exe --arm
 	$(BUILD_DIR)/test_wheels.exe --mechanisms
 ifeq ($(WHEEL_CAN)-$(YAW_CAN)-$(CAN2_MONITOR_ONLY),1-3-0)
 	$(BUILD_DIR)/test_wheels.exe --gimbal
